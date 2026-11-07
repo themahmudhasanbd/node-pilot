@@ -32,6 +32,7 @@ local.properties
 test-temp/
 *.log
 .DS_Store
+.attach_pid*
 
 # IDE
 .idea/

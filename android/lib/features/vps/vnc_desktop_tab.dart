@@ -10,7 +10,9 @@ import '../../data/providers.dart';
 import '../../data/services/ssh_service.dart';
 
 /// RVNC / bVNC-style Cloud Desktop Viewer.
-/// Connects to TigerVNC through a 100% private, local SSH tunnel (zero public ports open).
+/// Supports both:
+/// 1. Connecting to user's existing VNC (e.g. Port 5999, 5901, etc.)
+/// 2. Setting up an isolated, dedicated RemoteVPS VNC display (:10+) with ZERO conflict
 class VncDesktopTab extends ConsumerStatefulWidget {
   const VncDesktopTab({
     super.key,
@@ -29,10 +31,16 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     with AutomaticKeepAliveClientMixin {
   VncTunnelSession? _tunnel;
   String? _vncPassword;
+  int _activePort = 5901;
+  List<int> _detectedPorts = [];
   bool _initializing = true;
   String? _error;
+  bool _needsPassword = false;
   bool _fitToScreen = true;
   bool _showToolbar = true;
+
+  final _passwordController = TextEditingController();
+  final _portController = TextEditingController();
 
   @override
   bool get wantKeepAlive => true;
@@ -43,20 +51,24 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     _startTunnel();
   }
 
-  Future<void> _startTunnel() async {
+  Future<void> _startTunnel({int? forcePort, String? forcePassword}) async {
     if (!mounted) return;
     setState(() {
       _initializing = true;
       _error = null;
+      _needsPassword = false;
     });
 
     try {
       final vault = ref.read(credentialVaultProvider);
-      final pass = await vault.getVncPassword(widget.profile.id);
+      final savedPass = forcePassword ?? await vault.getVncPassword(widget.profile.id);
+      final savedPort = forcePort ?? await vault.getVncPort(widget.profile.id);
 
-      // Check if VNC is actually running on server
+      // Check workspace status and find running VNC servers
       final status = await ref.read(sshServiceProvider).checkWorkspaceStatus(widget.profile);
-      if (!status.vncRunning) {
+      _detectedPorts = status.detectedVncPorts;
+
+      if (!status.vncRunning && savedPort == null) {
         if (!mounted) return;
         setState(() {
           _initializing = false;
@@ -65,12 +77,31 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
         return;
       }
 
-      _vncPassword = pass ?? '';
+      // Determine target port (saved port -> detected port -> fallback 5901)
+      final targetPort = savedPort ?? status.activeVncPort;
+      _activePort = targetPort;
+      _portController.text = targetPort.toString();
 
-      // Open SSH local port forwarding tunnel (phone 127.0.0.1:rnd -> VPS 127.0.0.1:5901)
+      // If password is not stored, prompt user to enter it
+      if (savedPass == null || savedPass.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _initializing = false;
+          _needsPassword = true;
+        });
+        return;
+      }
+
+      _vncPassword = savedPass;
+
+      // Close previous tunnel if any
+      await _tunnel?.close();
+      _tunnel = null;
+
+      // Open secure loopback SSH tunnel (phone 127.0.0.1:auto -> VPS 127.0.0.1:targetPort)
       final tunnel = await ref.read(connectionManagerProvider).openVncTunnel(
             widget.profile,
-            remotePort: status.vncPort,
+            remotePort: targetPort,
           );
 
       if (!mounted) {
@@ -91,9 +122,32 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     }
   }
 
+  Future<void> _saveAndConnect() async {
+    final pass = _passwordController.text.trim();
+    final port = int.tryParse(_portController.text.trim()) ?? _activePort;
+
+    if (pass.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter your VNC password'),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
+
+    final vault = ref.read(credentialVaultProvider);
+    await vault.setVncPassword(widget.profile.id, pass);
+    await vault.setVncPort(widget.profile.id, port);
+
+    _startTunnel(forcePort: port, forcePassword: pass);
+  }
+
   @override
   void dispose() {
     _tunnel?.close();
+    _passwordController.dispose();
+    _portController.dispose();
     super.dispose();
   }
 
@@ -118,13 +172,108 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
             ),
             const SizedBox(height: 6),
             Text(
-              'Direct pipe to 127.0.0.1:5901 (Zero public exposure)',
+              'Forwarding to VPS 127.0.0.1:$_activePort (Zero Public Exposure)',
               style: TextStyle(
                 color: AppColors.textSecondary.withValues(alpha: 0.8),
                 fontSize: 12,
               ),
             ),
           ],
+        ),
+      );
+    }
+
+    // ── Prompt for VNC Password / Port (for existing or configured VNC) ──
+    if (_needsPassword) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 420),
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(LucideIcons.monitorCheck, color: Color(0xFF10B981), size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'VNC Server Detected',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            _detectedPorts.isNotEmpty
+                                ? 'Active port: ${_detectedPorts.join(', ')}'
+                                : 'Enter port & password',
+                            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  'Enter your VNC password to connect. It will be encrypted in your device Keystore.',
+                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13, height: 1.4),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _portController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'VNC Port',
+                    prefixIcon: Icon(LucideIcons.hash, size: 16),
+                    helperText: 'Default 5901 or 5999',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _passwordController,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'VNC Password',
+                    prefixIcon: Icon(LucideIcons.lock, size: 16),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: _saveAndConnect,
+                  icon: const Icon(LucideIcons.arrowRight, size: 16),
+                  label: const Text('Connect to Cloud Desktop'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 48),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: widget.onOpenSetupWizard,
+                    icon: const Icon(LucideIcons.sparkles, size: 14),
+                    label: const Text('Or Setup New Isolated VNC (:10+)', style: TextStyle(fontSize: 12)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       );
     }
@@ -156,7 +305,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
               ),
               const SizedBox(height: 10),
               const Text(
-                'Persistent Terminal and Secure VNC Desktop are not installed on this server yet. Setup takes about 60 seconds.',
+                'Persistent Terminal and Secure VNC Desktop are not initialized on this server yet.\n(Setup uses isolated display :10+ to preserve any existing setups).',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: AppColors.textSecondary,
@@ -172,6 +321,11 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                 style: FilledButton.styleFrom(
                   minimumSize: const Size(260, 48),
                 ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => setState(() => _needsPassword = true),
+                child: const Text('I already have a VNC running (Connect manually)'),
               ),
             ],
           ),
@@ -194,10 +348,20 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                 style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
               ),
               const SizedBox(height: 20),
-              FilledButton.icon(
-                onPressed: _startTunnel,
-                icon: const Icon(LucideIcons.refreshCw, size: 16),
-                label: const Text('Retry Desktop Tunnel'),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _startTunnel(),
+                    icon: const Icon(LucideIcons.refreshCw, size: 16),
+                    label: const Text('Retry'),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    onPressed: () => setState(() => _needsPassword = true),
+                    child: const Text('Change Password / Port'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -227,21 +391,26 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: Text('VNC error: $err'),
+                          content: Text('VNC error: $err (wrong password?)'),
                           backgroundColor: AppColors.danger,
+                          action: SnackBarAction(
+                            label: 'Change Pass',
+                            textColor: Colors.white,
+                            onPressed: () => setState(() => _needsPassword = true),
+                          ),
                         ),
                       );
                     }
                   },
-                  connectingWidget: const Center(
+                  connectingWidget: Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        CircularProgressIndicator(color: AppColors.primary),
-                        SizedBox(height: 14),
+                        const CircularProgressIndicator(color: AppColors.primary),
+                        const SizedBox(height: 14),
                         Text(
-                          'Negotiating RFB Framebuffer handshake…',
-                          style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                          'Negotiating RFB Framebuffer on Port $_activePort…',
+                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
                         ),
                       ],
                     ),
@@ -260,8 +429,8 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: const Color(0xFF0F172A).withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(10),
+                color: const Color(0xFF0F172A).withValues(alpha: 0.94),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppColors.border, width: 1),
                 boxShadow: [
                   BoxShadow(
@@ -274,15 +443,37 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    margin: const EdgeInsets.only(right: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      ':$_activePort',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF10B981),
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
                   _ToolbarBtn(
                     icon: _fitToScreen ? LucideIcons.expand : LucideIcons.shrink,
                     tooltip: _fitToScreen ? 'Zoomable Canvas' : 'Fit Screen',
                     onTap: () => setState(() => _fitToScreen = !_fitToScreen),
                   ),
                   _ToolbarBtn(
+                    icon: LucideIcons.keyRound,
+                    tooltip: 'Change Password / Port',
+                    onTap: () => setState(() => _needsPassword = true),
+                  ),
+                  _ToolbarBtn(
                     icon: LucideIcons.refreshCw,
                     tooltip: 'Reconnect RFB',
-                    onTap: _startTunnel,
+                    onTap: () => _startTunnel(),
                   ),
                   _ToolbarBtn(
                     icon: LucideIcons.keyboard,

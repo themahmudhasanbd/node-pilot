@@ -3,6 +3,7 @@
     <!-- SSH needs raw TCP sockets — both permissions required -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
 
     <application
         android:label="RemoteVPS"

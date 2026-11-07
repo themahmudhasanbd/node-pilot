@@ -693,6 +693,15 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
           if (line.contains('[2/4]')) _currentStep = 'Installing tmux & terminal utilities…';
           if (line.contains('[3/4]')) _currentStep = 'Installing XFCE4 & TigerVNC…';
           if (line.contains('[4/4]')) _currentStep = 'Configuring localhost VNC & zero-drop session…';
+          if (line.contains('PORT=')) {
+            final match = RegExp(r'PORT=(\d+)').firstMatch(line);
+            if (match != null) {
+              final port = int.tryParse(match.group(1)!);
+              if (port != null) {
+                ref.read(credentialVaultProvider).setVncPort(widget.profile.id, port);
+              }
+            }
+          }
           if (line.contains('SETUP_FINISHED_SUCCESSFULLY')) {
             _success = true;
             _currentStep = 'Setup Complete! Cloud Desktop is ready.';
