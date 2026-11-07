@@ -19,7 +19,7 @@ A beautiful, modern Android app to manage your VPS servers via SSH and VNC Cloud
 - **Modern dark UI** — Deep navy theme, Inter font, Lucide icons.
 
 ## 🚀 Quick Start
-1. Download [RemoteVPS-v0.1.6.apk](https://www.thundernexus.com/downloads/RemoteVPS-v0.1.6.apk) and install on any Android 8+ phone.
+1. Download [RemoteVPS-v0.1.7.apk](https://www.thundernexus.com/downloads/RemoteVPS-v0.1.7.apk) (or [latest](https://www.thundernexus.com/downloads/RemoteVPS-latest.apk)) and install on any Android 8+ phone.
 2. Tap **+ Add Server**.
 3. Fill in host/IP, port (default 22), username, and either password or PEM private key.
 4. Tap the server card:

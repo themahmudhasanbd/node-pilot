@@ -153,6 +153,16 @@ class _AccessoryKeyboardBarState extends State<AccessoryKeyboardBar> {
                   // Essential Navigation & Control
                   _KeyBtn(label: 'ESC', onTap: () => widget.onSendSpecial('\x1b')),
                   _KeyBtn(label: 'TAB', onTap: () => widget.onSendSpecial('\t')),
+                  _KeyBtn(
+                    label: 'ENTER',
+                    highlight: true,
+                    onTap: () => widget.onSendSpecial('\r'),
+                  ),
+                  _KeyBtn(
+                    label: 'BKSP',
+                    onTap: () => widget.onSendSpecial('\x7f'),
+                  ),
+                  _KeyBtn(label: 'SPC', onTap: () => widget.onSendText(' ')),
                   _KeyIconBtn(
                     icon: LucideIcons.arrowUp,
                     onTap: () => widget.onSendSpecial('\x1b[A'),

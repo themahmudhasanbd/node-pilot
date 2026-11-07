@@ -48,6 +48,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   int _index = 0;
   bool _isLocked = false;
   bool _checkedLock = false;
+  DateTime? _pausedAt;
+  bool _sessionAuthenticated = false;
 
   @override
   void initState() {
@@ -62,6 +64,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     if (mounted) {
       setState(() {
         _isLocked = isEnabled;
+        _sessionAuthenticated = !isEnabled;
         _checkedLock = true;
       });
     }
@@ -69,12 +72,28 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      ref.read(securityServiceProvider).isLockEnabled().then((enabled) {
-        if (enabled && mounted && !_isLocked) {
-          setState(() => _isLocked = true);
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _pausedAt = DateTime.now();
+    } else if (state == AppLifecycleState.resumed) {
+      final pausedAt = _pausedAt;
+      _pausedAt = null;
+
+      // Only require re-authentication if the app has been backgrounded
+      // for more than 60 seconds (grace period). This completely prevents
+      // re-locking when biometric prompts dismiss, keyboards toggle, or file pickers open.
+      if (pausedAt != null && _sessionAuthenticated) {
+        final backgroundDuration = DateTime.now().difference(pausedAt);
+        if (backgroundDuration.inSeconds >= 60) {
+          ref.read(securityServiceProvider).isLockEnabled().then((enabled) {
+            if (enabled && mounted && !_isLocked) {
+              setState(() {
+                _isLocked = true;
+                _sessionAuthenticated = false;
+              });
+            }
+          });
         }
-      });
+      }
     }
   }
 
@@ -95,7 +114,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
     if (_isLocked) {
       return AppLockScreen(
-        onUnlocked: () => setState(() => _isLocked = false),
+        onUnlocked: () => setState(() {
+          _isLocked = false;
+          _sessionAuthenticated = true;
+          _pausedAt = null;
+        }),
       );
     }
 

@@ -122,7 +122,7 @@ packages:
     source: hosted
     version: "1.0.2"
   dart_rfb:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: dart_rfb
       sha256: cbd2301868febdac476fcb293ed69b6e2a3223e4f6f13ff58d1b258e9b6f037f
@@ -350,7 +350,7 @@ packages:
     source: sdk
     version: "0.0.0"
   fpdart:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: fpdart
       sha256: "21053522d5a97347737525c84e8839340a0af3c0ef592f98fac37380fdd6a57b"
