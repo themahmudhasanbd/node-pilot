@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,307 +16,246 @@ class AppLockScreen extends ConsumerStatefulWidget {
 
 class _AppLockScreenState extends ConsumerState<AppLockScreen> {
   String _pin = '';
-  bool _error = false;
+  String? _error;
   bool _authenticating = false;
-  String _statusMsg = 'Enter PIN or use Biometrics';
+  bool _biometricAvailable = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _tryBiometrics();
-    });
+    _checkBiometricsAndPrompt();
   }
 
-  Future<void> _tryBiometrics() async {
-    if (_authenticating) return;
+  Future<void> _checkBiometricsAndPrompt() async {
     final sec = ref.read(securityServiceProvider);
-    final isBio = await sec.isBiometricEnabled();
-    if (!isBio) {
-      if (mounted) {
-        setState(() => _statusMsg = 'Enter 4-Digit App PIN');
-      }
-      return;
+    final bioEnabled = await sec.isBiometricEnabled();
+    final canCheck = await sec.canCheckBiometrics();
+
+    if (mounted) {
+      setState(() {
+        _biometricAvailable = bioEnabled && canCheck;
+      });
     }
 
+    if (bioEnabled && canCheck) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      _promptBiometrics();
+    }
+  }
+
+  Future<void> _promptBiometrics() async {
+    if (_authenticating) return;
     setState(() {
       _authenticating = true;
-      _statusMsg = 'Scan fingerprint / face to unlock…';
+      _error = null;
     });
 
+    final sec = ref.read(securityServiceProvider);
     final success = await sec.authenticateWithBiometrics(
-      reason: 'Unlock RemoteVPS Vault & Active Sessions',
+      reason: 'Scan fingerprint or Face to unlock RemoteVPS',
     );
-    if (!mounted) return;
 
-    setState(() => _authenticating = false);
-
-    if (success) {
-      HapticFeedback.mediumImpact();
-      widget.onUnlocked();
-    } else {
-      setState(() {
-        _statusMsg = 'Biometrics not verified. Enter PIN.';
-      });
+    if (mounted) {
+      setState(() => _authenticating = false);
+      if (success) {
+        HapticFeedback.lightImpact();
+        widget.onUnlocked();
+      } else {
+        HapticFeedback.heavyImpact();
+        setState(() => _error = 'Biometric authentication failed or cancelled');
+      }
     }
   }
 
   void _onDigit(String d) {
-    if (_pin.length < 4) {
-      HapticFeedback.lightImpact();
-      setState(() {
-        _pin += d;
-        _error = false;
-      });
-
-      if (_pin.length == 4) {
-        _verifyPin();
-      }
+    if (_pin.length >= 6) return;
+    HapticFeedback.lightImpact();
+    setState(() {
+      _pin += d;
+      _error = null;
+    });
+    if (_pin.length >= 4) {
+      _verifyPin();
     }
   }
 
-  void _onDelete() {
-    if (_pin.isNotEmpty) {
-      HapticFeedback.selectionClick();
-      setState(() {
-        _pin = _pin.substring(0, _pin.length - 1);
-        _error = false;
-      });
-    }
+  void _onBackspace() {
+    if (_pin.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _pin = _pin.substring(0, _pin.length - 1);
+      _error = null;
+    });
   }
 
   Future<void> _verifyPin() async {
     final sec = ref.read(securityServiceProvider);
-    final ok = await sec.verifyPinCode(_pin);
-    if (!mounted) return;
-
-    if (ok) {
+    final valid = await sec.verifyPinCode(_pin);
+    if (valid) {
       HapticFeedback.mediumImpact();
       widget.onUnlocked();
     } else {
-      HapticFeedback.heavyImpact();
-      setState(() {
-        _error = true;
-        _pin = '';
-        _statusMsg = 'Incorrect PIN. Try again.';
-      });
+      if (_pin.length >= 6) {
+        HapticFeedback.heavyImpact();
+        setState(() {
+          _error = 'Incorrect Passcode';
+          _pin = '';
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF070B14),
+      backgroundColor: AppColors.bg,
       body: SafeArea(
-        child: Column(
-          children: [
-            const Spacer(flex: 2),
-            // Vault Icon Badge
-            Container(
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  colors: [
-                    AppColors.primary.withValues(alpha: 0.25),
-                    AppColors.primary.withValues(alpha: 0.05),
-                  ],
-                ),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: _error ? AppColors.danger : AppColors.primary.withValues(alpha: 0.5),
-                  width: 1.5,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: _error
-                        ? AppColors.danger.withValues(alpha: 0.25)
-                        : AppColors.primary.withValues(alpha: 0.2),
-                    blurRadius: 24,
-                    spreadRadius: 2,
-                  ),
-                ],
-              ),
-              child: Icon(
-                _error ? LucideIcons.shieldAlert : LucideIcons.shieldCheck,
-                size: 42,
-                color: _error ? AppColors.danger : AppColors.primary,
-              ),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'RemoteVPS Vault',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
-                letterSpacing: 0.5,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _statusMsg,
-              style: TextStyle(
-                fontSize: 13,
-                color: _error ? AppColors.danger : AppColors.textSecondary,
-                fontWeight: _error ? FontWeight.w600 : FontWeight.w400,
-              ),
-            ),
-            const SizedBox(height: 28),
-
-            // PIN Dots Indicator
-            Row(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(4, (index) {
-                final filled = index < _pin.length;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  margin: const EdgeInsets.symmetric(horizontal: 10),
-                  width: filled ? 18 : 14,
-                  height: filled ? 18 : 14,
-                  decoration: BoxDecoration(
-                    color: filled
-                        ? (_error ? AppColors.danger : AppColors.primary)
-                        : Colors.transparent,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: _error
-                          ? AppColors.danger
-                          : (filled ? AppColors.primary : AppColors.border),
-                      width: 2,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          colors: [
+                            AppColors.primary.withValues(alpha: 0.3),
+                            Colors.transparent,
+                          ],
+                        ),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.3),
+                          width: 1.5,
+                        ),
+                      ),
+                      child: const Icon(LucideIcons.shieldCheck, size: 44, color: AppColors.accent),
                     ),
-                    boxShadow: filled
-                        ? [
-                            BoxShadow(
-                              color: (_error ? AppColors.danger : AppColors.primary)
-                                  .withValues(alpha: 0.5),
-                              blurRadius: 8,
-                            )
-                          ]
-                        : null,
                   ),
-                );
-              }),
-            ),
+                ),
+                const SizedBox(height: 24),
+                const Text(
+                  'RemoteVPS Protected',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Enter device passcode or scan biometrics',
+                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                ),
+                const SizedBox(height: 28),
 
-            const Spacer(flex: 3),
+                // PIN Dots
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(6, (i) {
+                    final filled = i < _pin.length;
+                    return Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      width: 14,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: filled ? AppColors.accent : Colors.transparent,
+                        border: Border.all(
+                          color: filled ? AppColors.accent : Colors.white.withValues(alpha: 0.25),
+                          width: 2,
+                        ),
+                        boxShadow: filled
+                            ? [
+                                BoxShadow(
+                                  color: AppColors.accent.withValues(alpha: 0.5),
+                                  blurRadius: 10,
+                                ),
+                              ]
+                            : null,
+                      ),
+                    );
+                  }),
+                ),
 
-            // Keypad
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 40),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _KeypadBtn(digit: '1', onTap: () => _onDigit('1')),
-                      _KeypadBtn(digit: '2', onTap: () => _onDigit('2')),
-                      _KeypadBtn(digit: '3', onTap: () => _onDigit('3')),
-                    ],
-                  ),
+                if (_error != null) ...[
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _KeypadBtn(digit: '4', onTap: () => _onDigit('4')),
-                      _KeypadBtn(digit: '5', onTap: () => _onDigit('5')),
-                      _KeypadBtn(digit: '6', onTap: () => _onDigit('6')),
-                    ],
-                  ),
+                  Text(_error!, style: const TextStyle(color: AppColors.danger, fontSize: 13, fontWeight: FontWeight.w600)),
+                ] else ...[
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _KeypadBtn(digit: '7', onTap: () => _onDigit('7')),
-                      _KeypadBtn(digit: '8', onTap: () => _onDigit('8')),
-                      _KeypadBtn(digit: '9', onTap: () => _onDigit('9')),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _ActionBtn(
-                        icon: LucideIcons.fingerprint,
-                        tooltip: 'Use Biometrics',
-                        onTap: _tryBiometrics,
-                      ),
-                      _KeypadBtn(digit: '0', onTap: () => _onDigit('0')),
-                      _ActionBtn(
-                        icon: LucideIcons.delete,
-                        tooltip: 'Backspace',
-                        onTap: _onDelete,
-                      ),
-                    ],
-                  ),
                 ],
-              ),
-            ),
-            const Spacer(flex: 2),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
-class _KeypadBtn extends StatelessWidget {
-  const _KeypadBtn({required this.digit, required this.onTap});
-  final String digit;
-  final VoidCallback onTap;
+                const SizedBox(height: 16),
 
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF131D31),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Container(
-          width: 72,
-          height: 72,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: AppColors.border.withValues(alpha: 0.6)),
-          ),
-          child: Text(
-            digit,
-            style: const TextStyle(
-              fontSize: 26,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textPrimary,
+                // Keypad
+                Container(
+                  constraints: const BoxConstraints(maxWidth: 290),
+                  child: Column(
+                    children: [
+                      _buildRow(['1', '2', '3']),
+                      const SizedBox(height: 16),
+                      _buildRow(['4', '5', '6']),
+                      const SizedBox(height: 16),
+                      _buildRow(['7', '8', '9']),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          if (_biometricAvailable)
+                            IconButton(
+                              icon: const Icon(LucideIcons.fingerprint, size: 28, color: AppColors.accent),
+                              onPressed: _promptBiometrics,
+                            )
+                          else
+                            const SizedBox(width: 68),
+                          _buildNumBtn('0'),
+                          IconButton(
+                            icon: const Icon(LucideIcons.delete, size: 24, color: AppColors.textSecondary),
+                            onPressed: _onBackspace,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-}
 
-class _ActionBtn extends StatelessWidget {
-  const _ActionBtn({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
+  Widget _buildRow(List<String> digits) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceAround,
+      children: digits.map((d) => _buildNumBtn(d)).toList(),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Container(
-          width: 72,
-          height: 72,
-          alignment: Alignment.center,
-          child: Icon(icon, size: 24, color: AppColors.primary),
+  Widget _buildNumBtn(String digit) {
+    return InkWell(
+      onTap: () => _onDigit(digit),
+      borderRadius: BorderRadius.circular(36),
+      child: Container(
+        width: 68,
+        height: 68,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white.withValues(alpha: 0.06),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          digit,
+          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w600, color: Colors.white),
         ),
       ),
     );

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,8 +27,8 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
   bool _bellVibration = true;
 
   // VNC Prefs
-  String _vncDefaultMode = 'touch'; // 'touch' or 'trackpad'
-  String _vncDisplayFit = 'fit'; // 'fit' or 'original'
+  String _vncDefaultMode = 'touch';
+  String _vncDisplayFit = 'fit';
   double _mouseSensitivity = 1.0;
 
   // Security Prefs
@@ -82,6 +83,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
     final jsonList = servers.map((s) => s.toMap()).toList();
     final jsonStr = jsonEncode(jsonList);
     Clipboard.setData(ClipboardData(text: jsonStr));
+    HapticFeedback.lightImpact();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Server profiles exported to clipboard as JSON!'),
@@ -96,7 +98,9 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.card,
-        title: const Text('Import Servers JSON', style: TextStyle(color: AppColors.textPrimary)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Import Servers JSON',
+            style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.bold)),
         content: TextField(
           controller: controller,
           maxLines: 6,
@@ -157,7 +161,9 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.card,
-        title: const Text('Set New App Lock PIN', style: TextStyle(color: AppColors.textPrimary)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Set New App Lock PIN',
+            style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.bold)),
         content: TextField(
           controller: pinController,
           keyboardType: TextInputType.number,
@@ -218,37 +224,49 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
         title: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(6),
+              padding: const EdgeInsets.all(7),
               decoration: BoxDecoration(
-                color: AppColors.primary.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(8),
+                gradient: const LinearGradient(
+                  colors: [AppColors.primary, Color(0xFFC084FC)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(10),
               ),
-              child: const Icon(LucideIcons.settings, color: AppColors.primary, size: 20),
+              child: const Icon(LucideIcons.slidersHorizontal, color: Colors.white, size: 18),
             ),
             const SizedBox(width: 10),
             const Text(
               'Settings & Security',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 20,
+                letterSpacing: -0.6,
+              ),
             ),
           ],
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
         children: [
           // Security Section
-          _buildSectionHeader('Security & App Lock', LucideIcons.shieldCheck),
-          const SizedBox(height: 10),
+          _buildSectionHeader('Security & Biometrics', LucideIcons.shieldCheck),
+          const SizedBox(height: 12),
           _buildCard(
             children: [
               SwitchListTile(
                 secondary: const Icon(LucideIcons.lock, color: AppColors.primary),
                 title: const Text('Require App Lock on Launch',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: const Text('Protect VPS credentials with biometric/PIN',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
                 value: _lockEnabled,
                 onChanged: (val) async {
+                  HapticFeedback.lightImpact();
                   await security.setLockEnabled(val);
                   setState(() => _lockEnabled = val);
                 },
@@ -257,12 +275,13 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
               SwitchListTile(
                 secondary: const Icon(LucideIcons.fingerprint, color: AppColors.accent),
                 title: const Text('Biometric Authentication',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: const Text('Fingerprint or Face Unlock if supported',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
                 value: _biometricEnabled,
                 onChanged: _lockEnabled
                     ? (val) async {
+                        HapticFeedback.lightImpact();
                         await security.setBiometricEnabled(val);
                         setState(() => _biometricEnabled = val);
                       }
@@ -272,11 +291,14 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
               ListTile(
                 leading: const Icon(LucideIcons.keyRound, color: AppColors.warning),
                 title: const Text('Change App Lock PIN',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: Text(_hasPin ? 'PIN is configured' : 'No PIN set (Set one for fallback)',
                     style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                trailing: const Icon(LucideIcons.chevronRight, size: 18, color: AppColors.textSecondary),
-                onTap: () => _showSetPinDialog(context),
+                trailing: const Icon(LucideIcons.chevronRight, size: 18, color: AppColors.textMuted),
+                onTap: () {
+                  HapticFeedback.lightImpact();
+                  _showSetPinDialog(context);
+                },
               ),
             ],
           ),
@@ -284,13 +306,13 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
 
           // VNC Cloud Desktop Section
           _buildSectionHeader('VNC Cloud Desktop Preferences', LucideIcons.monitor),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _buildCard(
             children: [
               ListTile(
                 leading: const Icon(LucideIcons.mousePointer, color: AppColors.accent),
                 title: const Text('Default Pointer Mode',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: Text(_vncDefaultMode == 'touch'
                     ? 'Direct Touch (Finger acts as direct screen touch)'
                     : 'Virtual Trackpad (Finger drives visible mouse pointer)',
@@ -301,6 +323,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                   dropdownColor: AppColors.card,
                   onChanged: (val) {
                     if (val != null) {
+                      HapticFeedback.selectionClick();
                       setState(() => _vncDefaultMode = val);
                       _savePreference('vnc_default_mode', val);
                     }
@@ -315,7 +338,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
               ListTile(
                 leading: const Icon(LucideIcons.sliders, color: AppColors.success),
                 title: const Text('Mouse Sensitivity',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: Slider(
                   value: _mouseSensitivity,
                   min: 0.5,
@@ -328,13 +351,13 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                   },
                 ),
                 trailing: Text('${_mouseSensitivity.toStringAsFixed(1)}x',
-                    style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
               ),
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(LucideIcons.scaling, color: AppColors.primary),
                 title: const Text('Default Display Fit',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: Text(_vncDisplayFit == 'fit'
                     ? 'Fit Screen (Scale entire desktop inside phone)'
                     : '1:1 Original Size (Scrollable canvas)',
@@ -345,6 +368,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                   dropdownColor: AppColors.card,
                   onChanged: (val) {
                     if (val != null) {
+                      HapticFeedback.selectionClick();
                       setState(() => _vncDisplayFit = val);
                       _savePreference('vnc_display_fit', val);
                     }
@@ -361,13 +385,13 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
 
           // Terminal Preferences
           _buildSectionHeader('SSH Terminal Preferences', LucideIcons.terminal),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _buildCard(
             children: [
               ListTile(
                 leading: const Icon(LucideIcons.type, color: AppColors.primary),
                 title: const Text('Terminal Font Size',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: Slider(
                   value: _terminalFontSize,
                   min: 10.0,
@@ -380,17 +404,18 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                   },
                 ),
                 trailing: Text('${_terminalFontSize.toInt()} pt',
-                    style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
               ),
               const Divider(height: 1),
               SwitchListTile(
                 secondary: const Icon(LucideIcons.cpu, color: AppColors.success),
                 title: const Text('Auto-Attach TMUX Sessions',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: const Text('Keeps terminal commands running even if phone network drops',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
                 value: _tmuxAutoAttach,
                 onChanged: (val) {
+                  HapticFeedback.lightImpact();
                   setState(() => _tmuxAutoAttach = val);
                   _savePreference('terminal_tmux_auto', val);
                 },
@@ -398,12 +423,13 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
               const Divider(height: 1),
               SwitchListTile(
                 secondary: const Icon(LucideIcons.vibrate, color: AppColors.warning),
-                title: const Text('Haptic Vibration on Bell / Enter',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
-                subtitle: const Text('Subtle feedback when pressing shortcut keys or on bell',
+                title: const Text('Haptic Feedback on Key/Bell',
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                subtitle: const Text('Subtle haptics when tapping soft terminal keys',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
                 value: _bellVibration,
                 onChanged: (val) {
+                  HapticFeedback.lightImpact();
                   setState(() => _bellVibration = val);
                   _savePreference('terminal_bell_vibe', val);
                 },
@@ -414,26 +440,26 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
 
           // Backup & Data
           _buildSectionHeader('Backup & Data Sync', LucideIcons.database),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _buildCard(
             children: [
               ListTile(
                 leading: const Icon(LucideIcons.uploadCloud, color: AppColors.primary),
                 title: const Text('Export Server Fleet Profiles',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: const Text('Copy JSON profiles to clipboard',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                trailing: const Icon(LucideIcons.copy, size: 18, color: AppColors.textSecondary),
+                trailing: const Icon(LucideIcons.copy, size: 18, color: AppColors.textMuted),
                 onTap: () => _exportServersJson(context),
               ),
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(LucideIcons.downloadCloud, color: AppColors.accent),
                 title: const Text('Import Server Fleet Profiles',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
                 subtitle: const Text('Paste JSON backup to restore servers',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                trailing: const Icon(LucideIcons.plusCircle, size: 18, color: AppColors.textSecondary),
+                trailing: const Icon(LucideIcons.plusCircle, size: 18, color: AppColors.textMuted),
                 onTap: () => _showImportDialog(context),
               ),
             ],
@@ -442,39 +468,40 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
 
           // About App
           _buildSectionHeader('About RemoteVPS', LucideIcons.info),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           _buildCard(
             children: [
               ListTile(
                 leading: CircleAvatar(
-                  radius: 16,
-                  backgroundColor: AppColors.primary.withValues(alpha: 0.15),
+                  radius: 17,
+                  backgroundColor: AppColors.primary.withValues(alpha: 0.2),
                   child: const Icon(LucideIcons.server,
-                      size: 16, color: AppColors.primary),
+                      size: 16, color: AppColors.accent),
                 ),
-                title: const Text('RemoteVPS Mobile',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
-                subtitle: const Text('v0.1.8 (Release Build 9) — Pro Edition',
+                title: const Text('RemoteVPS iOS 26 Pro Edition',
+                    style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
+                subtitle: const Text('v0.1.9 (Build 10) • Ultra Performance',
                     style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
                 trailing: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: AppColors.success.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.success.withValues(alpha: 0.3)),
                   ),
-                  child: const Text('Up to date',
+                  child: const Text('PRO',
                       style: TextStyle(
                           color: AppColors.success,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold)),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900)),
                 ),
               ),
               const Divider(height: 1),
               const Padding(
-                padding: EdgeInsets.all(14),
+                padding: EdgeInsets.all(16),
                 child: Text(
-                  'RemoteVPS provides a high-performance SSH terminal with persistent TMUX sessions, zero-setup isolated VNC Cloud Desktop, moveable floating controls, and native SFTP management.',
-                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
+                  'Engineered with an isolated isolate pipeline, zero-freeze VNC frame decoders, persistent TMUX shell synchronizers, and iOS 26 frosted glass aesthetics.',
+                  style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary, height: 1.5),
                 ),
               ),
             ],
@@ -488,14 +515,15 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
   Widget _buildSectionHeader(String title, IconData icon) {
     return Row(
       children: [
-        Icon(icon, size: 16, color: AppColors.primary),
+        Icon(icon, size: 16, color: AppColors.accent),
         const SizedBox(width: 8),
         Text(
           title,
           style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 0.5,
+            fontSize: 14.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.2,
+            color: AppColors.textPrimary,
           ),
         ),
       ],
@@ -503,15 +531,21 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
   }
 
   Widget _buildCard({required List<Widget> children}) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: children,
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xB3111C35),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: children,
+          ),
+        ),
       ),
     );
   }

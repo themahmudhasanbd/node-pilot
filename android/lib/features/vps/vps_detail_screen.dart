@@ -1,5 +1,6 @@
-import 'dart:math';
+import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/theme/app_theme.dart';
@@ -64,7 +65,6 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
       });
     } catch (e) {
       if (!mounted) return;
-      // Strip Exception( wrapper for cleaner display
       final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
         _phase = ConnPhase.failed;
@@ -88,19 +88,22 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(widget.profile.name,
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
             Text(
               '${widget.profile.username}@${widget.profile.host}:${widget.profile.port}',
-              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary, fontFamily: 'monospace'),
             ),
           ],
         ),
         actions: [
           if (_phase == ConnPhase.failed)
             IconButton(
-              icon: const Icon(LucideIcons.refreshCw, size: 20),
+              icon: const Icon(LucideIcons.refreshCw, size: 18),
               tooltip: 'Retry',
-              onPressed: _doConnect,
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                _doConnect();
+              },
             ),
         ],
       ),
@@ -134,56 +137,44 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
                   style: const TextStyle(
                     color: AppColors.textPrimary,
                     fontSize: 16,
-                    fontWeight: FontWeight.w500,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ] else ...[
                 Container(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(22),
                   decoration: BoxDecoration(
-                    color: AppColors.danger.withValues(alpha: 0.1),
+                    color: AppColors.danger.withValues(alpha: 0.12),
                     shape: BoxShape.circle,
-                    border: Border.all(color: AppColors.danger.withValues(alpha: 0.3), width: 1.5),
+                    border: Border.all(color: AppColors.danger.withValues(alpha: 0.35), width: 1.5),
                   ),
-                  child: const Icon(LucideIcons.serverCrash, size: 36, color: AppColors.danger),
+                  child: const Icon(LucideIcons.alertOctagon, size: 48, color: AppColors.danger),
                 ),
                 const SizedBox(height: 24),
                 const Text(
                   'Connection Failed',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: AppColors.card,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.border),
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                    color: AppColors.textPrimary,
                   ),
-                  child: Text(
-                    _statusMsg,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 13,
-                      height: 1.6,
-                      fontFamily: 'monospace',
-                    ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  _statusMsg,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                    height: 1.4,
                   ),
                 ),
                 const SizedBox(height: 28),
                 FilledButton.icon(
                   onPressed: _doConnect,
-                  icon: const Icon(LucideIcons.refreshCw, size: 18),
-                  label: const Text('Retry Connection'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(double.infinity, 52),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('← Go back'),
+                  icon: const Icon(LucideIcons.refreshCw, size: 16),
+                  label: const Text('Try Reconnecting'),
                 ),
               ],
             ],
@@ -196,35 +187,59 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   Widget _buildTabView() {
     return Column(
       children: [
-        Container(
-          color: AppColors.surface,
-          child: TabBar(
-            controller: _tabController,
-            indicatorColor: AppColors.primary,
-            indicatorSize: TabBarIndicatorSize.tab,
-            labelColor: AppColors.textPrimary,
-            unselectedLabelColor: AppColors.textSecondary,
-            tabs: const [
-              Tab(icon: Icon(LucideIcons.layoutDashboard, size: 18), text: 'Dashboard'),
-              Tab(icon: Icon(LucideIcons.terminal, size: 18), text: 'Terminal'),
-              Tab(icon: Icon(LucideIcons.monitor, size: 18), text: 'Desktop'),
-              Tab(icon: Icon(LucideIcons.folderOpen, size: 18), text: 'Files'),
-            ],
+        // iOS 26 Segmented frosted pill tab bar
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xB3111C35),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                ),
+                child: TabBar(
+                  controller: _tabController,
+                  dividerColor: Colors.transparent,
+                  indicatorSize: TabBarIndicatorSize.tab,
+                  indicator: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [AppColors.primary, Color(0xFF818CF8)],
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.primary.withValues(alpha: 0.35),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  labelColor: Colors.white,
+                  unselectedLabelColor: AppColors.textSecondary,
+                  labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                  unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+                  tabs: const [
+                    Tab(icon: Icon(LucideIcons.gauge, size: 16), text: 'Stats'),
+                    Tab(icon: Icon(LucideIcons.terminal, size: 16), text: 'Terminal'),
+                    Tab(icon: Icon(LucideIcons.monitor, size: 16), text: 'Desktop'),
+                    Tab(icon: Icon(LucideIcons.folder, size: 16), text: 'Files'),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
         Expanded(
-          child: _KeepAliveTabBarView(
+          child: TabBarView(
             controller: _tabController,
+            physics: const NeverScrollableScrollPhysics(), // Don't fight with VNC / terminal swipes
             children: [
-              _VpsDashboard(
-                profile: widget.profile,
-                onOpenSetupWizard: _showSetupWizard,
-              ),
+              _ServerStatsTab(profile: widget.profile, onOpenWizard: _showSetupWizard),
               LiveTerminal(profile: widget.profile),
-              VncDesktopTab(
-                profile: widget.profile,
-                onOpenSetupWizard: _showSetupWizard,
-              ),
+              VncDesktopTab(profile: widget.profile, onOpenSetupWizard: _showSetupWizard),
               FileManagerTab(profile: widget.profile),
             ],
           ),
@@ -234,81 +249,73 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   }
 }
 
-// ─────────────────────────── Dashboard Tab ───────────────────────────
-class _VpsDashboard extends ConsumerStatefulWidget {
-  const _VpsDashboard({
-    required this.profile,
-    required this.onOpenSetupWizard,
-  });
+// ──────────────────────── Stats Tab ────────────────────────
+class _ServerStatsTab extends ConsumerStatefulWidget {
+  const _ServerStatsTab({required this.profile, required this.onOpenWizard});
   final ServerProfile profile;
-  final VoidCallback onOpenSetupWizard;
+  final VoidCallback onOpenWizard;
 
   @override
-  ConsumerState<_VpsDashboard> createState() => _VpsDashboardState();
+  ConsumerState<_ServerStatsTab> createState() => _ServerStatsTabState();
 }
 
-class _VpsDashboardState extends ConsumerState<_VpsDashboard> {
+class _ServerStatsTabState extends ConsumerState<_ServerStatsTab> {
   ServerStats? _stats;
-  WorkspaceStatus? _workspaceStatus;
-  bool _loading = true;
+  WorkspaceStatus? _wsStatus;
+  bool _loading = false;
   String? _error;
-  DateTime? _lastUpdated;
 
   @override
   void initState() {
     super.initState();
-    _fetchStats();
+    _refresh();
   }
 
-  Future<void> _fetchStats() async {
-    setState(() { _loading = true; _error = null; });
+  Future<void> _refresh() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      final stats = await ref.read(sshServiceProvider).fetchStats(widget.profile);
-      final workspace = await ref.read(sshServiceProvider).checkWorkspaceStatus(widget.profile);
-      if (!mounted) return;
-      setState(() {
-        _stats = stats;
-        _workspaceStatus = workspace;
-        _loading = false;
-        _lastUpdated = DateTime.now();
-      });
+      final s = await ref.read(sshServiceProvider).fetchStats(widget.profile);
+      final ws = await ref.read(sshServiceProvider).checkWorkspaceStatus(widget.profile);
+      if (mounted) {
+        setState(() {
+          _stats = s;
+          _wsStatus = ws;
+          _loading = false;
+        });
+      }
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
-        _loading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _error = e.toString().replaceFirst('Exception: ', '');
+          _loading = false;
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading && _stats == null) {
-      return const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(color: AppColors.primary),
-            SizedBox(height: 16),
-            Text('Fetching system stats...', style: TextStyle(color: AppColors.textSecondary)),
-          ],
-        ),
-      );
+      return const Center(child: CircularProgressIndicator(color: AppColors.primary));
     }
+
     if (_error != null && _stats == null) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.all(32),
+          padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               const Icon(LucideIcons.alertTriangle, size: 40, color: AppColors.warning),
-              const SizedBox(height: 16),
-              Text(_error!, textAlign: TextAlign.center,
-                  style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-              const SizedBox(height: 20),
+              const SizedBox(height: 14),
+              Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+              const SizedBox(height: 18),
               FilledButton.icon(
-                onPressed: _fetchStats,
+                onPressed: _refresh,
                 icon: const Icon(LucideIcons.refreshCw, size: 16),
                 label: const Text('Retry'),
               ),
@@ -318,321 +325,228 @@ class _VpsDashboardState extends ConsumerState<_VpsDashboard> {
       );
     }
 
-    final s = _stats!;
+    final stats = _stats;
+    final ws = _wsStatus;
+
     return RefreshIndicator(
-      onRefresh: _fetchStats,
       color: AppColors.primary,
+      onRefresh: _refresh,
       child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
+        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
         children: [
-          // header
-          Row(
-            children: [
-              const Icon(LucideIcons.activity, size: 16, color: AppColors.success),
-              const SizedBox(width: 8),
-              const Text('Live', style: TextStyle(color: AppColors.success, fontWeight: FontWeight.w600, fontSize: 13)),
-              const SizedBox(width: 4),
-              if (_lastUpdated != null)
-                Text(
-                  '• Updated ${_lastUpdated!.toLocal().toString().substring(11, 19)}',
-                  style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          // Workspace Banner
+          if (ws != null) ...[
+            _buildWorkspaceStatusCard(ws),
+            const SizedBox(height: 18),
+          ],
+
+          if (stats != null) ...[
+            // Resource Gauges
+            Row(
+              children: [
+                Expanded(
+                  child: _GaugeCard(
+                    title: 'CPU Load',
+                    percentage: stats.cpuPercent,
+                    color: _getColorForPercent(stats.cpuPercent),
+                    subtitle: '1m: ${stats.load1.toStringAsFixed(2)}',
+                    icon: LucideIcons.cpu,
+                  ),
                 ),
-              const Spacer(),
-              GestureDetector(
-                onTap: _fetchStats,
-                child: const Icon(LucideIcons.refreshCw, size: 16, color: AppColors.textSecondary),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            s.uptime,
-            style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-          ),
-          if (_workspaceStatus != null && !_workspaceStatus!.isFullyConfigured) ...[
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    AppColors.primary.withValues(alpha: 0.15),
-                    const Color(0xFF6366F1).withValues(alpha: 0.08),
-                  ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _GaugeCard(
+                    title: 'Memory',
+                    percentage: stats.memPercent,
+                    color: _getColorForPercent(stats.memPercent),
+                    subtitle: '${stats.memUsedMb} / ${stats.memTotalMb} MB',
+                    icon: LucideIcons.memoryStick,
+                  ),
                 ),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(LucideIcons.sparkles, size: 20, color: AppColors.primary),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _GaugeCard(
+                    title: 'Disk Usage',
+                    percentage: stats.diskUsedPercent,
+                    color: _getColorForPercent(stats.diskUsedPercent),
+                    subtitle: '${stats.diskUsed} / ${stats.diskTotal}',
+                    icon: LucideIcons.hardDrive,
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Setup Cloud Desktop & Terminal',
-                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xB3111C35),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Zero-drop terminal + Encrypted VNC desktop',
-                          style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary.withValues(alpha: 0.85)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(LucideIcons.clock, size: 20, color: AppColors.accent),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'Uptime',
+                              style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              stats.uptime,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                    ),
-                    onPressed: widget.onOpenSetupWizard,
-                    child: const Text('Setup', style: TextStyle(fontSize: 12)),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ],
-          const SizedBox(height: 16),
-
-          // Gauges row 1
-          Row(
-            children: [
-              Expanded(child: _GaugeCard(label: 'CPU', value: s.cpuPercent, icon: LucideIcons.cpu, unit: '%')),
-              const SizedBox(width: 12),
-              Expanded(child: _GaugeCard(label: 'RAM', value: s.memPercent, icon: LucideIcons.memoryStick, unit: '%',
-                  subtitle: '${s.memUsedMb} / ${s.memTotalMb} MB')),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // Gauges row 2
-          Row(
-            children: [
-              Expanded(child: _GaugeCard(label: 'Disk /', value: s.diskUsedPercent, icon: LucideIcons.hardDrive, unit: '%',
-                  subtitle: '${s.diskUsed} / ${s.diskTotal}')),
-              const SizedBox(width: 12),
-              Expanded(child: _LoadCard(load1: s.load1, load5: s.load5, load15: s.load15)),
-            ],
-          ),
-          const SizedBox(height: 24),
-
-          // Info section
-          _SectionHeader('Server Info'),
-          const SizedBox(height: 10),
-          _InfoTile(icon: LucideIcons.server, label: 'Host', value: widget.profile.host),
-          _InfoTile(icon: LucideIcons.network, label: 'Port', value: widget.profile.port.toString()),
-          _InfoTile(icon: LucideIcons.user, label: 'User', value: widget.profile.username),
-          _InfoTile(icon: LucideIcons.keyRound, label: 'Auth', value: widget.profile.authType == AuthType.password ? 'Password' : 'Private Key'),
-          _InfoTile(icon: LucideIcons.clock, label: 'Uptime', value: s.uptime),
-          _InfoTile(icon: LucideIcons.barChart2, label: 'Load avg', value: '${s.load1.toStringAsFixed(2)} / ${s.load5.toStringAsFixed(2)} / ${s.load15.toStringAsFixed(2)}'),
         ],
       ),
     );
   }
-}
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader(this.title);
-  final String title;
+  Color _getColorForPercent(double p) {
+    if (p > 85) return AppColors.danger;
+    if (p > 65) return AppColors.warning;
+    return AppColors.success;
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    return Text(title,
-        style: const TextStyle(
-            color: AppColors.textSecondary,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.8));
+  Widget _buildWorkspaceStatusCard(WorkspaceStatus ws) {
+    final fullySetup = ws.isFullyConfigured;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: fullySetup
+                ? const Color(0xFF10B981).withValues(alpha: 0.1)
+                : AppColors.primary.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: fullySetup
+                  ? const Color(0xFF10B981).withValues(alpha: 0.3)
+                  : AppColors.primary.withValues(alpha: 0.3),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    fullySetup ? LucideIcons.checkCircle2 : LucideIcons.sparkles,
+                    color: fullySetup ? const Color(0xFF34D399) : AppColors.accent,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    fullySetup ? 'Workspace Fully Active' : 'Setup Cloud Desktop & TMUX',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const Spacer(),
+                  if (!fullySetup)
+                    FilledButton.tonal(
+                      onPressed: widget.onOpenWizard,
+                      child: const Text('Setup Now', style: TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                fullySetup
+                    ? 'Persistent TMUX shells and encrypted VNC are ready. Your terminal sessions stay alive in the background.'
+                    : '1-click automated setup deploys an isolated X11 desktop and tmux persistence without touching existing configs.',
+                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
 class _GaugeCard extends StatelessWidget {
   const _GaugeCard({
-    required this.label,
-    required this.value,
+    required this.title,
+    required this.percentage,
+    required this.color,
+    required this.subtitle,
     required this.icon,
-    required this.unit,
-    this.subtitle,
   });
-  final String label;
-  final double value;
-  final IconData icon;
-  final String unit;
-  final String? subtitle;
 
-  Color get _color => value > 85
-      ? AppColors.danger
-      : value > 65
-          ? AppColors.warning
-          : AppColors.success;
+  final String title;
+  final double percentage;
+  final Color color;
+  final String subtitle;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xB3111C35),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, size: 15, color: AppColors.textSecondary),
-              const SizedBox(width: 6),
-              Text(label,
-                  style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-              const Spacer(),
-              Text(
-                '${value.toStringAsFixed(0)}$unit',
-                style: TextStyle(
-                    color: _color, fontWeight: FontWeight.w700, fontSize: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Icon(icon, size: 18, color: color),
+                  Text(
+                    '${percentage.toInt()}%',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: color),
+                  ),
+                ],
               ),
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: (percentage / 100).clamp(0.0, 1.0),
+                  backgroundColor: Colors.white.withValues(alpha: 0.08),
+                  valueColor: AlwaysStoppedAnimation<Color>(color),
+                  minHeight: 5,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(title, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600)),
+              Text(subtitle, style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
             ],
           ),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: (value / 100).clamp(0.0, 1.0),
-              minHeight: 6,
-              backgroundColor: AppColors.border,
-              valueColor: AlwaysStoppedAnimation(_color),
-            ),
-          ),
-          if (subtitle != null) ...[
-            const SizedBox(height: 6),
-            Text(subtitle!,
-                style: const TextStyle(color: AppColors.textSecondary, fontSize: 11)),
-          ],
-        ],
+        ),
       ),
     );
   }
 }
 
-class _LoadCard extends StatelessWidget {
-  const _LoadCard({required this.load1, required this.load5, required this.load15});
-  final double load1;
-  final double load5;
-  final double load15;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
-            children: [
-              Icon(LucideIcons.trendingUp, size: 15, color: AppColors.textSecondary),
-              SizedBox(width: 6),
-              Text('Load avg', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _loadCol('1m', load1),
-              _loadCol('5m', load5),
-              _loadCol('15m', load15),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _loadCol(String label, double val) {
-    final Color color = val > 2.0 ? AppColors.danger : val > 1.0 ? AppColors.warning : AppColors.success;
-    return Column(
-      children: [
-        Text(val.toStringAsFixed(2),
-            style: TextStyle(color: color, fontWeight: FontWeight.w700, fontSize: 15)),
-        const SizedBox(height: 2),
-        Text(label, style: const TextStyle(color: AppColors.textSecondary, fontSize: 11)),
-      ],
-    );
-  }
-}
-
-class _InfoTile extends StatelessWidget {
-  const _InfoTile({required this.icon, required this.label, required this.value});
-  final IconData icon;
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: AppColors.textSecondary),
-          const SizedBox(width: 10),
-          Text(label,
-              style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-          const Spacer(),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              style: const TextStyle(
-                  color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─────────────────────────── Terminal Tab ───────────────────────────
-
-/// Keeps all tab children alive (terminals don't disconnect when user
-/// switches to dashboard tab or back). Real TabBarView disposes off-screen
-/// pages; this does not.
-class _KeepAliveTabBarView extends StatelessWidget {
-  const _KeepAliveTabBarView({required this.controller, required this.children});
-  final TabController controller;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        return IndexedStack(
-          index: controller.index,
-          children: children,
-        );
-      },
-    );
-  }
-}
-
-// ────────────────────── Automated Provisioning Sheet ──────────────────────
+// ──────────────────── Automated Provisioning Wizard Sheet ────────────────────
 class _ProvisioningSheet extends ConsumerStatefulWidget {
   const _ProvisioningSheet({required this.profile, required this.onComplete});
   final ServerProfile profile;
@@ -647,8 +561,8 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
   bool _running = false;
   bool _success = false;
   String? _error;
-  String _currentStep = 'Preparing automated setup...';
-  final _scrollController = ScrollController();
+  String _currentStep = 'Preparing setup environment…';
+  final ScrollController _scrollController = ScrollController();
 
   @override
   void initState() {
@@ -662,61 +576,45 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
     super.dispose();
   }
 
-  String _generatePassword() {
-    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    final rnd = Random.secure();
-    return List.generate(10, (_) => chars[rnd.nextInt(chars.length)]).join();
+  void _scrollToBottom() {
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   Future<void> _startSetup() async {
     setState(() {
       _running = true;
-      _logs.clear();
-      _error = null;
       _success = false;
-      _currentStep = 'Generating hardware-backed credentials...';
+      _error = null;
+      _logs.clear();
+      _currentStep = 'Connecting to server…';
     });
 
     try {
-      final vncPass = _generatePassword();
-      await ref.read(credentialVaultProvider).setVncPassword(widget.profile.id, vncPass);
-
-      final stream = ref.read(sshServiceProvider).runProvisioningScript(
+      final genPassword = 'vnc_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+      await for (final line in ref.read(sshServiceProvider).runProvisioningScript(
             widget.profile,
-            vncPassword: vncPass,
-          );
-
-      await for (final line in stream) {
+            vncPassword: genPassword,
+          )) {
         if (!mounted) return;
         setState(() {
           _logs.add(line);
-          if (line.contains('[1/4]')) _currentStep = 'Updating package repository…';
-          if (line.contains('[2/4]')) _currentStep = 'Installing tmux & terminal utilities…';
-          if (line.contains('[3/4]')) _currentStep = 'Installing XFCE4 & TigerVNC…';
-          if (line.contains('[4/4]')) _currentStep = 'Configuring localhost VNC & zero-drop session…';
-          if (line.contains('PORT=')) {
-            final match = RegExp(r'PORT=(\d+)').firstMatch(line);
-            if (match != null) {
-              final port = int.tryParse(match.group(1)!);
-              if (port != null) {
-                ref.read(credentialVaultProvider).setVncPort(widget.profile.id, port);
-              }
-            }
-          }
-          if (line.contains('SETUP_FINISHED_SUCCESSFULLY')) {
-            _success = true;
-            _currentStep = 'Setup Complete! Cloud Desktop is ready.';
+          if (line.startsWith('==> STEP:')) {
+            _currentStep = line.replaceFirst('==> STEP:', '').trim();
           }
         });
-        if (_scrollController.hasClients) {
-          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-        }
+        _scrollToBottom();
       }
 
-      if (!_success && mounted) {
+      if (mounted) {
         setState(() {
           _success = true;
-          _currentStep = 'Completed';
+          _currentStep = 'Setup successfully completed';
         });
       }
     } catch (e) {
@@ -731,119 +629,137 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.78,
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+        child: Container(
+          height: MediaQuery.of(context).size.height * 0.78,
+          decoration: BoxDecoration(
+            color: const Color(0xF20B1222),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+          ),
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-                child: const Icon(LucideIcons.sparkles, size: 20, color: AppColors.primary),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(colors: [AppColors.primary, AppColors.accent]),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(LucideIcons.sparkles, size: 20, color: Colors.white),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Automated Workspace Setup',
+                          style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          _currentStep,
+                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(LucideIcons.x, size: 20),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (_running)
+                const LinearProgressIndicator(color: AppColors.primary)
+              else if (_success)
+                const LinearProgressIndicator(value: 1.0, color: AppColors.success)
+              else if (_error != null)
+                const LinearProgressIndicator(value: 1.0, color: AppColors.danger),
+              const SizedBox(height: 16),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Automated Server Setup',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      _currentStep,
-                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF070B14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    itemCount: _logs.length,
+                    itemBuilder: (context, index) {
+                      final log = _logs[index];
+                      final isHighlight = log.startsWith('==>') || log.startsWith('===');
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          log,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            color: isHighlight ? AppColors.accent : AppColors.textSecondary,
+                            fontWeight: isHighlight ? FontWeight.w600 : FontWeight.w400,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
-              IconButton(
-                icon: const Icon(LucideIcons.x, size: 20),
-                onPressed: () => Navigator.pop(context),
-              ),
+              const SizedBox(height: 16),
+              if (_success) ...[
+                FilledButton.icon(
+                  onPressed: widget.onComplete,
+                  icon: const Icon(LucideIcons.monitor, size: 18),
+                  label: const Text('Launch Cloud Desktop Now'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.success,
+                    minimumSize: const Size(double.infinity, 48),
+                  ),
+                ),
+              ] else if (_error != null) ...[
+                FilledButton.icon(
+                  onPressed: _startSetup,
+                  icon: const Icon(LucideIcons.refreshCw, size: 18),
+                  label: const Text('Retry Setup'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.danger,
+                    minimumSize: const Size(double.infinity, 48),
+                  ),
+                ),
+              ] else ...[
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 44),
+                  ),
+                  child: const Text('Running in background… Close'),
+                ),
+              ],
             ],
           ),
-          const SizedBox(height: 16),
-          if (_running)
-            const LinearProgressIndicator(color: AppColors.primary)
-          else if (_success)
-            const LinearProgressIndicator(value: 1.0, color: AppColors.success)
-          else if (_error != null)
-            const LinearProgressIndicator(value: 1.0, color: AppColors.danger),
-          const SizedBox(height: 16),
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF070B14),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.border),
-              ),
-              child: ListView.builder(
-                controller: _scrollController,
-                itemCount: _logs.length,
-                itemBuilder: (context, index) {
-                  final log = _logs[index];
-                  final isHighlight = log.startsWith('==>') || log.startsWith('===');
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Text(
-                      log,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11.5,
-                        color: isHighlight ? AppColors.primary : AppColors.textSecondary,
-                        fontWeight: isHighlight ? FontWeight.w600 : FontWeight.w400,
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (_success) ...[
-            FilledButton.icon(
-              onPressed: widget.onComplete,
-              icon: const Icon(LucideIcons.monitor, size: 18),
-              label: const Text('Open Cloud Desktop Now'),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.success,
-                minimumSize: const Size(double.infinity, 48),
-              ),
-            ),
-          ] else if (_error != null) ...[
-            FilledButton.icon(
-              onPressed: _startSetup,
-              icon: const Icon(LucideIcons.refreshCw, size: 18),
-              label: const Text('Retry Setup'),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.danger,
-                minimumSize: const Size(double.infinity, 48),
-              ),
-            ),
-          ] else ...[
-            OutlinedButton(
-              onPressed: () => Navigator.pop(context),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 44),
-              ),
-              child: const Text('Running in background… Close'),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }

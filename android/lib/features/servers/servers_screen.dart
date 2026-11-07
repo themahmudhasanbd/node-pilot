@@ -1,4 +1,6 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:uuid/uuid.dart' show Uuid;
@@ -15,25 +17,83 @@ class ServersScreen extends ConsumerWidget {
     final serversAsync = ref.watch(serversProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('RemoteVPS')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openAddSheet(context),
-        icon: const Icon(LucideIcons.plus),
-        label: const Text('Add Server'),
+      backgroundColor: AppColors.bg,
+      appBar: AppBar(
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(7),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [AppColors.primary, AppColors.accent],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(10),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.35),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: const Icon(LucideIcons.terminal, color: Colors.white, size: 18),
+            ),
+            const SizedBox(width: 10),
+            const Text(
+              'RemoteVPS',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 20,
+                letterSpacing: -0.6,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            onPressed: () {
+              HapticFeedback.lightImpact();
+              _openAddSheet(context);
+            },
+            icon: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+              ),
+              child: const Icon(LucideIcons.plus, size: 18, color: AppColors.textPrimary),
+            ),
+            tooltip: 'Add Server',
+          ),
+          const SizedBox(width: 8),
+        ],
       ),
       body: serversAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Error loading servers: $e')),
+        loading: () => const Center(
+          child: CircularProgressIndicator(color: AppColors.primary),
+        ),
+        error: (e, _) => Center(
+          child: Text('Error loading servers: $e',
+              style: const TextStyle(color: AppColors.danger)),
+        ),
         data: (servers) {
           if (servers.isEmpty) {
             return _EmptyState(onAdd: () => _openAddSheet(context));
           }
           return RefreshIndicator(
+            color: AppColors.primary,
+            backgroundColor: AppColors.card,
             onRefresh: () async => ref.read(serversProvider.notifier).refresh(),
             child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
               itemCount: servers.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              separatorBuilder: (_, _) => const SizedBox(height: 14),
               itemBuilder: (_, i) => _ServerCard(profile: servers[i]),
             ),
           );
@@ -46,10 +106,7 @@ class ServersScreen extends ConsumerWidget {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (_) => const AddServerSheet(),
     );
   }
@@ -68,27 +125,76 @@ class _EmptyState extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(28),
               decoration: BoxDecoration(
-                color: AppColors.card,
+                gradient: RadialGradient(
+                  colors: [
+                    AppColors.primary.withValues(alpha: 0.25),
+                    Colors.transparent,
+                  ],
+                ),
                 shape: BoxShape.circle,
-                border: Border.all(color: AppColors.border),
+                border: Border.all(
+                  color: AppColors.primary.withValues(alpha: 0.3),
+                  width: 1.5,
+                ),
               ),
-              child: const Icon(LucideIcons.server, size: 48, color: AppColors.primary),
+              child: const Icon(LucideIcons.server, size: 48, color: AppColors.accent),
             ),
             const SizedBox(height: 24),
-            Text('No servers yet', style: Theme.of(context).textTheme.titleLarge),
+            const Text(
+              'No Fleet Added Yet',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                color: AppColors.textPrimary,
+              ),
+            ),
             const SizedBox(height: 8),
             const Text(
-              'Add your first VPS to start monitoring,\nrunning commands, and managing services.',
+              'Add your first Linux VPS to deploy persistent tmux terminals, isolated VNC desktops, and secure SFTP file management.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: AppColors.textSecondary, height: 1.5),
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 13.5,
+                height: 1.5,
+              ),
             ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: onAdd,
-              icon: const Icon(LucideIcons.plus),
-              label: const Text('Add your first server'),
+            const SizedBox(height: 28),
+            GestureDetector(
+              onTap: onAdd,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [AppColors.primary, Color(0xFF818CF8)],
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.4),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(LucideIcons.plus, size: 18, color: Colors.white),
+                    SizedBox(width: 8),
+                    Text(
+                      'Add First Server',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
@@ -103,54 +209,185 @@ class _ServerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => VpsDetailScreen(profile: profile),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xB3111C35), // Frosted glass obsidian
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.1),
+              width: 1,
             ),
-          );
-        },
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(LucideIcons.server, color: AppColors.primary, size: 24),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
               ),
-              const SizedBox(width: 16),
-              Expanded(
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(22),
+              onTap: () {
+                HapticFeedback.lightImpact();
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => VpsDetailScreen(profile: profile),
+                  ),
+                );
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(profile.name,
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
-                    const SizedBox(height: 4),
-                    Text('${profile.username}@${profile.host}:${profile.port}',
-                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                AppColors.primary.withValues(alpha: 0.25),
+                                AppColors.accent.withValues(alpha: 0.15),
+                              ],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: AppColors.primary.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: const Icon(LucideIcons.server,
+                              color: AppColors.accent, size: 22),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                profile.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 16.5,
+                                  letterSpacing: -0.3,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                '${profile.username}@${profile.host}:${profile.port}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.textSecondary,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: const Color(0xFF10B981).withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              CircleAvatar(
+                                radius: 3.5,
+                                backgroundColor: Color(0xFF10B981),
+                              ),
+                              SizedBox(width: 5),
+                              Text(
+                                'ONLINE',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF34D399),
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      height: 1,
+                      color: Colors.white.withValues(alpha: 0.06),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        _buildBadge(
+                          icon: profile.authType == AuthType.password
+                              ? LucideIcons.key
+                              : LucideIcons.fileKey,
+                          label: profile.authType.name.toUpperCase(),
+                        ),
+                        const SizedBox(width: 8),
+                        _buildBadge(
+                          icon: LucideIcons.cpu,
+                          label: 'TMUX READY',
+                          color: AppColors.accent,
+                        ),
+                        const Spacer(),
+                        const Icon(LucideIcons.chevronRight,
+                            size: 18, color: AppColors.textMuted),
+                      ],
+                    ),
                   ],
                 ),
               ),
-              Container(
-                width: 10, height: 10,
-                decoration: const BoxDecoration(
-                  color: AppColors.textSecondary,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 8),
-              const Icon(LucideIcons.chevronRight, size: 18, color: AppColors.textSecondary),
-            ],
+            ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildBadge({
+    required IconData icon,
+    required String label,
+    Color color = AppColors.primary,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+              letterSpacing: 0.4,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -158,6 +395,7 @@ class _ServerCard extends StatelessWidget {
 
 class AddServerSheet extends ConsumerStatefulWidget {
   const AddServerSheet({super.key});
+
   @override
   ConsumerState<AddServerSheet> createState() => _AddServerSheetState();
 }
@@ -169,6 +407,7 @@ class _AddServerSheetState extends ConsumerState<AddServerSheet> {
   final _portCtl = TextEditingController(text: '22');
   final _userCtl = TextEditingController(text: 'root');
   final _secretCtl = TextEditingController();
+
   AuthType _authType = AuthType.password;
   bool _obscure = true;
   bool _saving = false;
@@ -186,145 +425,200 @@ class _AddServerSheetState extends ConsumerState<AddServerSheet> {
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
-    try {
-      final profile = ServerProfile(
-        id: const Uuid().v4(),
-        name: _nameCtl.text.trim(),
-        host: _hostCtl.text.trim(),
-        port: int.tryParse(_portCtl.text) ?? 22,
-        username: _userCtl.text.trim(),
-        authType: _authType,
-      );
-      await ref.read(serversProvider.notifier).add(
-            profile,
-            password: _authType == AuthType.password ? _secretCtl.text : null,
-            privateKey: _authType == AuthType.privateKey ? _secretCtl.text : null,
-          );
-      if (mounted) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${profile.name} added')),
+
+    final profile = ServerProfile(
+      id: const Uuid().v4(),
+      name: _nameCtl.text.trim(),
+      host: _hostCtl.text.trim(),
+      port: int.parse(_portCtl.text.trim()),
+      username: _userCtl.text.trim(),
+      authType: _authType,
+      vncEnabled: false,
+    );
+
+    final secret = _secretCtl.text;
+    await ref.read(serversProvider.notifier).add(
+          profile,
+          password: _authType == AuthType.password ? secret : null,
+          privateKey: _authType == AuthType.privateKey ? secret : null,
         );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to save: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+
+    if (mounted) Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 24, right: 24, top: 24,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Add Server', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 20),
-              TextFormField(
-                controller: _nameCtl,
-                decoration: const InputDecoration(
-                  labelText: 'Display name', hintText: 'My Production VPS',
-                  prefixIcon: Icon(LucideIcons.tag, size: 20),
-                ),
-                validator: (v) => (v == null || v.trim().isEmpty) ? 'Name is required' : null,
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _hostCtl,
-                decoration: const InputDecoration(
-                  labelText: 'Host or IP', hintText: '203.0.113.10',
-                  prefixIcon: Icon(LucideIcons.globe, size: 20),
-                ),
-                validator: (v) => (v == null || v.trim().isEmpty) ? 'Host is required' : null,
-              ),
-              const SizedBox(height: 14),
-              Row(children: [
-                Expanded(
-                  flex: 1,
-                  child: TextFormField(
-                    controller: _portCtl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Port', prefixIcon: Icon(LucideIcons.network, size: 20),
-                    ),
-                    validator: (v) {
-                      final p = int.tryParse(v ?? '');
-                      if (p == null) return 'Port required';
-                      if (p < 1 || p > 65535) return 'Invalid range 1-65535';
-                      return null;
-                    },
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 2,
-                  child: TextFormField(
-                    controller: _userCtl,
-                    decoration: const InputDecoration(
-                      labelText: 'Username', prefixIcon: Icon(LucideIcons.user, size: 20),
-                    ),
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Username required' : null,
-                  ),
-                ),
-              ]),
-              const SizedBox(height: 14),
-              SegmentedButton<AuthType>(
-                segments: const [
-                  ButtonSegment(value: AuthType.password, label: Text('Password'), icon: Icon(LucideIcons.keyRound, size: 18)),
-                  ButtonSegment(value: AuthType.privateKey, label: Text('Private key'), icon: Icon(LucideIcons.fileKey, size: 18)),
-                ],
-                selected: {_authType},
-                onSelectionChanged: (s) => setState(() => _authType = s.first),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _secretCtl,
-                obscureText: _authType == AuthType.password && _obscure,
-                maxLines: _authType == AuthType.privateKey ? 4 : 1,
-                keyboardType: _authType == AuthType.privateKey ? TextInputType.multiline : TextInputType.text,
-                decoration: InputDecoration(
-                  labelText: _authType == AuthType.password ? 'Password' : 'Private key (paste PEM)',
-                  prefixIcon: const Icon(LucideIcons.lock, size: 20),
-                  suffixIcon: _authType == AuthType.password
-                      ? IconButton(
-                          icon: Icon(_obscure ? LucideIcons.eye : LucideIcons.eyeOff, size: 20),
-                          onPressed: () => setState(() => _obscure = !_obscure),
-                        )
-                      : null,
-                ),
-                validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-              ),
-              const SizedBox(height: 20),
-              Row(
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xF20B1222), // 95% dark glass
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.12),
+              width: 1,
+            ),
+          ),
+          padding: EdgeInsets.fromLTRB(
+              24, 20, 24, MediaQuery.of(context).viewInsets.bottom + 24),
+          child: Form(
+            key: _formKey,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: OutlinedButton(onPressed: _saving ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _saving ? null : _save,
-                      child: _saving
-                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                          : const Text('Save'),
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.25),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Add Server to Fleet',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  TextFormField(
+                    controller: _nameCtl,
+                    decoration: const InputDecoration(
+                      labelText: 'Display name',
+                      hintText: 'e.g. Thunder Nexus Primary',
+                      prefixIcon: Icon(LucideIcons.tag, size: 18),
+                    ),
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Name is required' : null,
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _hostCtl,
+                    decoration: const InputDecoration(
+                      labelText: 'Host or IP address',
+                      hintText: 'e.g. 192.168.1.10 or vps.example.com',
+                      prefixIcon: Icon(LucideIcons.globe, size: 18),
+                    ),
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Host is required' : null,
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 1,
+                        child: TextFormField(
+                          controller: _portCtl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Port',
+                            prefixIcon: Icon(LucideIcons.network, size: 18),
+                          ),
+                          validator: (v) {
+                            final p = int.tryParse(v ?? '');
+                            if (p == null) return 'Port required';
+                            if (p < 1 || p > 65535) return '1-65535';
+                            return null;
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        flex: 2,
+                        child: TextFormField(
+                          controller: _userCtl,
+                          decoration: const InputDecoration(
+                            labelText: 'Username',
+                            prefixIcon: Icon(LucideIcons.user, size: 18),
+                          ),
+                          validator: (v) =>
+                              (v == null || v.trim().isEmpty) ? 'Required' : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  SegmentedButton<AuthType>(
+                    segments: const [
+                      ButtonSegment(
+                        value: AuthType.password,
+                        label: Text('Password'),
+                        icon: Icon(LucideIcons.keyRound, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: AuthType.privateKey,
+                        label: Text('Private Key'),
+                        icon: Icon(LucideIcons.fileKey, size: 16),
+                      ),
+                    ],
+                    selected: {_authType},
+                    onSelectionChanged: (s) => setState(() => _authType = s.first),
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _secretCtl,
+                    obscureText: _authType == AuthType.password && _obscure,
+                    maxLines: _authType == AuthType.privateKey ? 4 : 1,
+                    keyboardType: _authType == AuthType.privateKey
+                        ? TextInputType.multiline
+                        : TextInputType.text,
+                    decoration: InputDecoration(
+                      labelText: _authType == AuthType.password
+                          ? 'SSH Password'
+                          : 'Private Key (PEM)',
+                      prefixIcon: const Icon(LucideIcons.lock, size: 18),
+                      suffixIcon: _authType == AuthType.password
+                          ? IconButton(
+                              icon: Icon(
+                                _obscure ? LucideIcons.eye : LucideIcons.eyeOff,
+                                size: 18,
+                              ),
+                              onPressed: () => setState(() => _obscure = !_obscure),
+                            )
+                          : null,
+                    ),
+                    validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: _saving ? null : () => Navigator.pop(context),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: _saving ? null : _save,
+                          child: _saving
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text('Save & Connect'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),

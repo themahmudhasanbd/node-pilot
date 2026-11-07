@@ -26,6 +26,7 @@ enum VncDisplayFit {
 
 /// High-performance interactive VNC Canvas Viewer with:
 /// - Instant native memory block copying (no CPU freezing / hang)
+/// - Framerate governor to protect main UI thread from decoding floods
 /// - Direct Touchscreen Mode & Virtual Trackpad Mouse Pointer gestures
 /// - Two-finger scroll (Mouse wheel up/down)
 /// - Two-finger tap / Long-press (Right Click)
@@ -72,6 +73,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   Option<SendPort> _isolateSendPort = none();
   Option<StreamSubscription<Object?>> _streamSubscription = none();
   Timer? _clipboardTimer;
+  Timer? _frameRequestDebounce;
 
   int _remoteWidth = 1024;
   int _remoteHeight = 768;
@@ -83,9 +85,10 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   int _pointerDownCount = 0;
   Offset _lastTwoFingerOffset = Offset.zero;
 
-  // Prevent decode backlog on the UI thread
+  // Performance & Non-blocking decode locks
   bool _isDecoding = false;
   bool _needsDecode = false;
+  DateTime _lastFrameRequest = DateTime.now();
 
   late VncInteractionMode _currentMode;
   late VncDisplayFit _currentFit;
@@ -151,7 +154,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
                   final int fbWidth = update.frameBufferWidth;
                   final Uint32List fbU32 = frameBuffer.buffer.asUint32List();
 
-                  // High-speed native row-by-row memory copy (takes ~0.05ms)
+                  // High-speed native memory copy (takes ~0.05ms)
                   for (final rectangle in update.update.rectangles) {
                     rectangle.encodingType.when(
                       copyRect: () {
@@ -184,7 +187,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
                     );
                   }
 
-                  // Non-blocking asynchronous frame decoder
+                  // Non-blocking frame decode
                   _triggerFrameDecode(frameBuffer, update.frameBufferWidth, update.frameBufferHeight);
                 },
               );
@@ -230,47 +233,56 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _isDecoding = true;
     _needsDecode = false;
 
+    // Use immutable copy to prevent race condition during render
+    final pixels = Uint8List.fromList(frameBuffer.buffer.asUint8List());
+
     ui.decodeImageFromPixels(
-      frameBuffer.buffer.asUint8List(),
+      pixels,
       width,
       height,
       ui.PixelFormat.bgra8888,
       (image) {
         if (mounted) {
+          final old = _currentImage;
           setState(() {
-            _currentImage?.dispose();
             _currentImage = image;
           });
+          old?.dispose();
+        } else {
+          image.dispose();
         }
         _isDecoding = false;
 
-        // Request next frame from isolate only when previous frame finished decoding
-        _isolateSendPort.match(
-          () {},
-          (sendPort) => sendPort.send(
-            const RemoteFrameBufferIsolateSendMessage.frameBufferUpdateRequest(),
-          ),
-        );
+        // Rate-limit frameBufferUpdateRequest to max ~30-40 fps to prevent Android binder / memory saturation
+        final now = DateTime.now();
+        final elapsed = now.difference(_lastFrameRequest).inMilliseconds;
+        final delayMs = elapsed < 28 ? (28 - elapsed) : 0;
 
-        if (_needsDecode && mounted) {
-          _triggerFrameDecode(frameBuffer, width, height);
-        }
+        _frameRequestDebounce?.cancel();
+        _frameRequestDebounce = Timer(Duration(milliseconds: delayMs), () {
+          _lastFrameRequest = DateTime.now();
+          _isolateSendPort.match(
+            () {},
+            (sendPort) => sendPort.send(
+              const RemoteFrameBufferIsolateSendMessage.frameBufferUpdateRequest(),
+            ),
+          );
+
+          if (_needsDecode && mounted) {
+            _triggerFrameDecode(frameBuffer, width, height);
+          }
+        });
       },
     );
   }
 
   void _disposeVnc() {
+    _streamSubscription.match(() {}, (sub) => sub.cancel());
+    _isolate.match(() {}, (iso) => iso.kill(priority: Isolate.immediate));
     _clipboardTimer?.cancel();
-    _streamSubscription.match(
-      () {},
-      (sub) => unawaited(sub.cancel()),
-    );
+    _frameRequestDebounce?.cancel();
     _currentImage?.dispose();
     _currentImage = null;
-    _isolate.match(
-      () {},
-      (iso) => iso.kill(),
-    );
     _frameBuffer = none();
   }
 
@@ -280,7 +292,8 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     super.dispose();
   }
 
-  /// Sends raw pointer event to remote RFB session
+  // ────────────────── Interaction & Pointer Controls ──────────────────
+
   void sendPointer({
     required int x,
     required int y,
@@ -290,9 +303,6 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     bool button4Down = false,
     bool button5Down = false,
   }) {
-    final clampedX = x.clamp(0, _remoteWidth - 1);
-    final clampedY = y.clamp(0, _remoteHeight - 1);
-
     _isolateSendPort.match(
       () {},
       (sendPort) => sendPort.send(
@@ -300,196 +310,206 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           button1Down: button1Down,
           button2Down: button2Down,
           button3Down: button3Down,
-          button4Down: button4Down, // Wheel Up
-          button5Down: button5Down, // Wheel Down
+          button4Down: button4Down,
+          button5Down: button5Down,
           button6Down: false,
           button7Down: false,
           button8Down: false,
-          x: clampedX,
-          y: clampedY,
+          x: x.clamp(0, _remoteWidth - 1),
+          y: y.clamp(0, _remoteHeight - 1),
         ),
       ),
     );
   }
 
-  /// Sends X11 keycode to RFB session
-  void sendKey({required bool down, required int key}) {
-    _isolateSendPort.match(
-      () {},
-      (sendPort) => sendPort.send(
-        RemoteFrameBufferIsolateSendMessage.keyEvent(down: down, key: key),
-      ),
-    );
-  }
+  void sendClick({bool rightClick = false, bool doubleClick = false}) {
+    HapticFeedback.lightImpact();
+    final px = _cursorX.toInt();
+    final py = _cursorY.toInt();
 
-  /// Sends logical key press & release
-  void sendLogicalKey(LogicalKeyboardKey key) {
-    final x11Key = key.asXWindowSystemKey();
-    sendKey(down: true, key: x11Key);
-    Future.delayed(const Duration(milliseconds: 35), () {
-      sendKey(down: false, key: x11Key);
+    if (rightClick) {
+      sendPointer(x: px, y: py, button3Down: true);
+      Future.delayed(const Duration(milliseconds: 50), () {
+        sendPointer(x: px, y: py, button3Down: false);
+      });
+      return;
+    }
+
+    sendPointer(x: px, y: py, button1Down: true);
+    Future.delayed(const Duration(milliseconds: 50), () {
+      sendPointer(x: px, y: py, button1Down: false);
+      if (doubleClick) {
+        Future.delayed(const Duration(milliseconds: 60), () {
+          sendPointer(x: px, y: py, button1Down: true);
+          Future.delayed(const Duration(milliseconds: 50), () {
+            sendPointer(x: px, y: py, button1Down: false);
+          });
+        });
+      }
     });
   }
 
-  /// Sends mouse click at current cursor
-  void sendClick({bool rightClick = false, bool doubleClick = false}) {
-    final x = _cursorX.toInt();
-    final y = _cursorY.toInt();
-
-    if (rightClick) {
-      sendPointer(x: x, y: y, button3Down: true);
-      Future.delayed(const Duration(milliseconds: 50), () {
-        sendPointer(x: x, y: y, button3Down: false);
-      });
-    } else if (doubleClick) {
-      sendPointer(x: x, y: y, button1Down: true);
-      Future.delayed(const Duration(milliseconds: 40), () {
-        sendPointer(x: x, y: y, button1Down: false);
-        Future.delayed(const Duration(milliseconds: 60), () {
-          sendPointer(x: x, y: y, button1Down: true);
-          Future.delayed(const Duration(milliseconds: 40), () {
-            sendPointer(x: x, y: y, button1Down: false);
-          });
-        });
+  void sendScroll({required bool up}) {
+    HapticFeedback.selectionClick();
+    final px = _cursorX.toInt();
+    final py = _cursorY.toInt();
+    if (up) {
+      sendPointer(x: px, y: py, button4Down: true);
+      Future.delayed(const Duration(milliseconds: 30), () {
+        sendPointer(x: px, y: py, button4Down: false);
       });
     } else {
-      sendPointer(x: x, y: y, button1Down: true);
-      Future.delayed(const Duration(milliseconds: 50), () {
-        sendPointer(x: x, y: y, button1Down: false);
+      sendPointer(x: px, y: py, button5Down: true);
+      Future.delayed(const Duration(milliseconds: 30), () {
+        sendPointer(x: px, y: py, button5Down: false);
       });
     }
   }
 
-  /// Sends mouse wheel scroll
-  void sendScroll({required bool up}) {
-    final x = _cursorX.toInt();
-    final y = _cursorY.toInt();
-    sendPointer(x: x, y: y, button4Down: up, button5Down: !up);
-    Future.delayed(const Duration(milliseconds: 40), () {
-      sendPointer(x: x, y: y);
+  void sendKey({required bool down, required int key}) {
+    _isolateSendPort.match(
+      () {},
+      (sendPort) => sendPort.send(
+        RemoteFrameBufferIsolateSendMessage.keyEvent(
+          down: down,
+          key: key,
+        ),
+      ),
+    );
+  }
+
+  void sendLogicalKey(LogicalKeyboardKey key) {
+    final xKey = key.asXWindowSystemKey();
+    sendKey(down: true, key: xKey);
+    Future.delayed(const Duration(milliseconds: 30), () {
+      sendKey(down: false, key: xKey);
     });
   }
 
-  // Translates local widget coordinate to remote desktop coordinate
-  Offset _toRemoteCoords(Offset local, Size renderSize) {
-    if (renderSize.width <= 0 || renderSize.height <= 0) return Offset.zero;
-    final rx = (local.dx / renderSize.width * _remoteWidth).clamp(0.0, _remoteWidth - 1.0);
-    final ry = (local.dy / renderSize.height * _remoteHeight).clamp(0.0, _remoteHeight - 1.0);
-    return Offset(rx, ry);
+  void setInteractionMode(VncInteractionMode mode) {
+    setState(() => _currentMode = mode);
+    widget.onInteractionModeChanged?.call(mode);
   }
 
-  // Translates remote coordinate to local render coordinate
-  Offset _toLocalCoords(double rx, double ry, Size renderSize) {
-    if (_remoteWidth <= 0 || _remoteHeight <= 0) return Offset.zero;
-    final lx = (rx / _remoteWidth * renderSize.width);
-    final ly = (ry / _remoteHeight * renderSize.height);
-    return Offset(lx, ly);
+  void setDisplayFit(VncDisplayFit fit) {
+    setState(() => _currentFit = fit);
+    widget.onDisplayFitChanged?.call(fit);
+  }
+
+  void setCustomScale(double scale) {
+    setState(() => _currentScale = scale);
+    widget.onScaleChanged?.call(scale);
+  }
+
+  // Calculate coordinates on the remote desktop based on local viewport touch
+  Offset _toRemoteCoords(Offset localPos, Size targetSize) {
+    final double scaleX = _remoteWidth / targetSize.width;
+    final double scaleY = _remoteHeight / targetSize.height;
+    return Offset(
+      (localPos.dx * scaleX).clamp(0.0, _remoteWidth - 1.0),
+      (localPos.dy * scaleY).clamp(0.0, _remoteHeight - 1.0),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     if (_currentImage == null) {
       return widget.connectingWidget ??
-          Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const CircularProgressIndicator(color: Color(0xFF6366F1)),
-                const SizedBox(height: 14),
-                Text(
-                  'Negotiating RFB Framebuffer on Port ${widget.port}…',
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-              ],
-            ),
+          const Center(
+            child: CircularProgressIndicator(color: Color(0xFF6366F1)),
           );
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final availableSize = Size(constraints.maxWidth, constraints.maxHeight);
+        final screenWidth = constraints.maxWidth;
+        final screenHeight = constraints.maxHeight;
 
-        // Compute render box size depending on display fit
-        Size targetSize;
+        double targetW = screenWidth;
+        double targetH = screenHeight;
+        BoxFit fit = BoxFit.contain;
+
         switch (_currentFit) {
           case VncDisplayFit.fitDevice:
-            final aspect = _remoteWidth / _remoteHeight;
-            if (availableSize.width / availableSize.height > aspect) {
-              targetSize = Size(availableSize.height * aspect, availableSize.height);
+            fit = BoxFit.contain;
+            final double aspect = _remoteWidth / _remoteHeight;
+            if (screenWidth / screenHeight > aspect) {
+              targetW = screenHeight * aspect;
+              targetH = screenHeight;
             } else {
-              targetSize = Size(availableSize.width, availableSize.width / aspect);
+              targetW = screenWidth;
+              targetH = screenWidth / aspect;
             }
             break;
           case VncDisplayFit.stretch:
-            targetSize = availableSize;
+            fit = BoxFit.fill;
+            targetW = screenWidth;
+            targetH = screenHeight;
             break;
           case VncDisplayFit.oneToOne:
-            targetSize = Size(_remoteWidth.toDouble(), _remoteHeight.toDouble());
+            fit = BoxFit.none;
+            targetW = _remoteWidth.toDouble();
+            targetH = _remoteHeight.toDouble();
             break;
           case VncDisplayFit.customScale:
-            targetSize = Size(
-              _remoteWidth.toDouble() * _currentScale,
-              _remoteHeight.toDouble() * _currentScale,
-            );
+            fit = BoxFit.contain;
+            targetW = screenWidth * _currentScale;
+            targetH = screenHeight * _currentScale;
             break;
         }
 
-        Widget canvasWidget = SizedBox(
+        final targetSize = Size(targetW, targetH);
+        final scaleRatio = _remoteWidth / targetSize.width;
+
+        Widget canvasWidget = RawImage(
+          image: _currentImage,
+          fit: fit,
           width: targetSize.width,
           height: targetSize.height,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // 1. Raw Framebuffer Image
-              RawImage(
-                image: _currentImage,
-                fit: _currentFit == VncDisplayFit.stretch ? BoxFit.fill : BoxFit.contain,
-              ),
-
-              // 2. Visible Mouse Cursor overlay (Trackpad Mode)
-              if (_currentMode == VncInteractionMode.trackpad)
-                Positioned(
-                  left: _toLocalCoords(_cursorX, _cursorY, targetSize).dx - 2,
-                  top: _toLocalCoords(_cursorX, _cursorY, targetSize).dy - 2,
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      size: const Size(20, 20),
-                      painter: _MouseCursorPainter(isDragging: _isDragging),
-                    ),
-                  ),
-                ),
-
-              // 3. Gesture Interceptor
-              Positioned.fill(
-                child: _buildGestureLayer(targetSize),
-              ),
-            ],
-          ),
         );
 
-        if (_currentMode == VncInteractionMode.panZoom ||
-            _currentFit == VncDisplayFit.oneToOne ||
-            _currentFit == VncDisplayFit.customScale) {
-          return InteractiveViewer(
-            minScale: 0.4,
-            maxScale: 4.0,
-            constrained: false,
-            child: canvasWidget,
+        // Virtual Mouse Cursor Overlay for Trackpad Mode
+        if (_currentMode == VncInteractionMode.trackpad) {
+          final cursorLocalX = (_cursorX / _remoteWidth) * targetSize.width;
+          final cursorLocalY = (_cursorY / _remoteHeight) * targetSize.height;
+
+          canvasWidget = Stack(
+            clipBehavior: Clip.none,
+            children: [
+              canvasWidget,
+              Positioned(
+                left: cursorLocalX,
+                top: cursorLocalY,
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    size: const Size(18, 18),
+                    painter: _MouseCursorPainter(isDragging: _isDragging),
+                  ),
+                ),
+              ),
+            ],
           );
         }
 
-        return Center(child: canvasWidget);
+        // Wrap with Gesture Listeners
+        final interactiveCanvas = _buildGestureSurface(canvasWidget, targetSize, scaleRatio);
+
+        if (_currentFit == VncDisplayFit.oneToOne || _currentFit == VncDisplayFit.customScale) {
+          return InteractiveViewer(
+            panEnabled: _currentMode == VncInteractionMode.panZoom,
+            scaleEnabled: _currentMode == VncInteractionMode.panZoom,
+            minScale: 0.5,
+            maxScale: 4.0,
+            child: Center(child: interactiveCanvas),
+          );
+        }
+
+        return Center(child: interactiveCanvas);
       },
     );
   }
 
-  Widget _buildGestureLayer(Size targetSize) {
-    if (_currentMode == VncInteractionMode.panZoom) {
-      return const SizedBox.shrink();
-    }
-
-    final double scaleRatio = targetSize.width > 0 ? (_remoteWidth / targetSize.width) : 1.0;
-
+  Widget _buildGestureSurface(Widget child, Size targetSize, double scaleRatio) {
     return Listener(
       onPointerDown: (event) {
         _pointerDownCount++;
@@ -585,6 +605,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
             sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
           }
         },
+        child: child,
       ),
     );
   }

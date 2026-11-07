@@ -1,3 +1,5 @@
+import 'dart:ui';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
@@ -78,9 +80,6 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       final pausedAt = _pausedAt;
       _pausedAt = null;
 
-      // Only require re-authentication if the app has been backgrounded
-      // for more than 60 seconds (grace period). This completely prevents
-      // re-locking when biometric prompts dismiss, keyboards toggle, or file pickers open.
       if (pausedAt != null && _sessionAuthenticated) {
         final backgroundDuration = DateTime.now().difference(pausedAt);
         if (backgroundDuration.inSeconds >= 60) {
@@ -127,19 +126,95 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       const DashboardScreen(),
       const MoreScreen(),
     ];
+
     return Scaffold(
+      extendBody: true,
       body: IndexedStack(index: _index, children: screens),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: const [
-          NavigationDestination(
-              icon: Icon(LucideIcons.server), selectedIcon: Icon(LucideIcons.server), label: 'Servers'),
-          NavigationDestination(
-              icon: Icon(LucideIcons.gauge), selectedIcon: Icon(LucideIcons.gauge), label: 'Overview'),
-          NavigationDestination(
-              icon: Icon(LucideIcons.settings), selectedIcon: Icon(LucideIcons.settings), label: 'Settings'),
-        ],
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(32),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xE60B1222), // 90% obsidian glass
+                  borderRadius: BorderRadius.circular(32),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                    width: 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _buildNavItem(0, LucideIcons.server, 'Fleet'),
+                    _buildNavItem(1, LucideIcons.sparkles, 'Discover'),
+                    _buildNavItem(2, LucideIcons.slidersHorizontal, 'Settings'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNavItem(int index, IconData icon, String label) {
+    final isSelected = _index == index;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.lightImpact();
+        setState(() => _index = index);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? AppColors.primary.withValues(alpha: 0.2)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected
+                ? AppColors.primary.withValues(alpha: 0.4)
+                : Colors.transparent,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 19,
+              color: isSelected ? AppColors.accent : AppColors.textMuted,
+            ),
+            if (isSelected) ...[
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  letterSpacing: -0.2,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
