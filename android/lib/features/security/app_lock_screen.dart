@@ -16,22 +16,47 @@ class AppLockScreen extends ConsumerStatefulWidget {
 class _AppLockScreenState extends ConsumerState<AppLockScreen> {
   String _pin = '';
   bool _error = false;
-  String _statusMsg = 'Enter PIN to unlock';
+  bool _authenticating = false;
+  String _statusMsg = 'Enter PIN or use Biometrics';
 
   @override
   void initState() {
     super.initState();
-    _tryBiometrics();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _tryBiometrics();
+    });
   }
 
   Future<void> _tryBiometrics() async {
+    if (_authenticating) return;
     final sec = ref.read(securityServiceProvider);
     final isBio = await sec.isBiometricEnabled();
-    if (!isBio) return;
+    if (!isBio) {
+      if (mounted) {
+        setState(() => _statusMsg = 'Enter 4-Digit App PIN');
+      }
+      return;
+    }
 
-    final success = await sec.authenticateWithBiometrics();
-    if (success && mounted) {
+    setState(() {
+      _authenticating = true;
+      _statusMsg = 'Scan fingerprint / face to unlock…';
+    });
+
+    final success = await sec.authenticateWithBiometrics(
+      reason: 'Unlock RemoteVPS Vault & Active Sessions',
+    );
+    if (!mounted) return;
+
+    setState(() => _authenticating = false);
+
+    if (success) {
+      HapticFeedback.mediumImpact();
       widget.onUnlocked();
+    } else {
+      setState(() {
+        _statusMsg = 'Biometrics not verified. Enter PIN.';
+      });
     }
   }
 

@@ -65,9 +65,19 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
     final sec = ref.read(securityServiceProvider);
     if (val) {
       final ok = await sec.authenticateWithBiometrics(
-        reason: 'Confirm biometrics to enable biometric unlock',
+        reason: 'Scan fingerprint to enable Biometric Unlock',
       );
-      if (!ok) return;
+      if (!ok) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Biometric verification cancelled or not recognized.'),
+              backgroundColor: AppColors.warning,
+            ),
+          );
+        }
+        return;
+      }
     }
     await sec.setBiometricEnabled(val);
     setState(() => _bioEnabled = val);

@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
+import '../common/accessory_keyboard_bar.dart';
 
 /// A real, fully interactive Termux-style SSH terminal backed by a PTY shell.
 /// Features:
@@ -92,8 +93,17 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       });
       session.done.then((_) {
         if (!mounted) return;
+        ref.read(notificationServiceProvider).cancelTerminalNotification(widget.profile.id.hashCode);
         _terminal?.write('\r\n\x1b[90m[Session closed - reconnect to start a new one]\x1b[0m\r\n');
       });
+
+      // Show ongoing foreground notification for active terminal session
+      ref.read(notificationServiceProvider).showTerminalActiveNotification(
+        id: widget.profile.id.hashCode,
+        serverName: widget.profile.name,
+        host: widget.profile.host,
+        port: widget.profile.port,
+      );
 
       // Auto-attach tmux persistent session if available on server
       Future.delayed(const Duration(milliseconds: 350), () {
@@ -144,10 +154,40 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   @override
   void dispose() {
+    ref.read(notificationServiceProvider).cancelTerminalNotification(widget.profile.id.hashCode);
     _outSub?.cancel();
     _focusNode.dispose();
     _terminalController.dispose();
     super.dispose();
+  }
+
+  void _sendFunctionKey(int fNum) {
+    const fKeyMap = {
+      1: '\x1bOP',
+      2: '\x1bOQ',
+      3: '\x1bOR',
+      4: '\x1bOS',
+      5: '\x1b[15~',
+      6: '\x1b[17~',
+      7: '\x1b[18~',
+      8: '\x1b[19~',
+      9: '\x1b[20~',
+      10: '\x1b[21~',
+      11: '\x1b[23~',
+      12: '\x1b[24~',
+    };
+    final seq = fKeyMap[fNum];
+    if (seq != null) {
+      _sendSpecial(seq);
+    }
+  }
+
+  void _toggleSoftKeyboard() {
+    if (_focusNode.hasFocus) {
+      _focusNode.unfocus();
+    } else {
+      _focusNode.requestFocus();
+    }
   }
 
   @override
@@ -312,180 +352,22 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           ),
         ),
 
-        // ── Termux-Style Special Keys Bar ──
-        Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            border: Border(top: BorderSide(color: AppColors.border, width: 1)),
-          ),
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-              child: Row(
-                children: [
-                  _Key(label: 'ESC', onTap: () => _sendSpecial('\x1b')),
-                  _Key(label: 'TAB', onTap: () => _sendSpecial('\t')),
-                  _KeyToggle(
-                    label: 'CTRL',
-                    active: _ctrlActive,
-                    onTap: () => setState(() => _ctrlActive = !_ctrlActive),
-                  ),
-                  _KeyToggle(
-                    label: 'ALT',
-                    active: _altActive,
-                    onTap: () => setState(() => _altActive = !_altActive),
-                  ),
-                  const _Divider(),
-                  _KeyWide(icon: LucideIcons.arrowUp, onTap: () => _sendSpecial('\x1b[A')),
-                  _KeyWide(icon: LucideIcons.arrowDown, onTap: () => _sendSpecial('\x1b[B')),
-                  _KeyWide(icon: LucideIcons.arrowLeft, onTap: () => _sendSpecial('\x1b[D')),
-                  _KeyWide(icon: LucideIcons.arrowRight, onTap: () => _sendSpecial('\x1b[C')),
-                  const _Divider(),
-                  _Key(label: '/', onTap: () => _sendSpecial('/')),
-                  _Key(label: '-', onTap: () => _sendSpecial('-')),
-                  _Key(label: '~', onTap: () => _sendSpecial('~')),
-                  _Key(label: '|', onTap: () => _sendSpecial('|')),
-                  _Key(label: '\\', onTap: () => _sendSpecial('\\')),
-                  _Key(label: '`', onTap: () => _sendSpecial('`')),
-                  _Key(label: '\$', onTap: () => _sendSpecial('\$')),
-                  _Key(label: '&', onTap: () => _sendSpecial('&')),
-                  _Key(label: ';', onTap: () => _sendSpecial(';')),
-                  _Key(label: ':', onTap: () => _sendSpecial(':')),
-                  _Key(label: '"', onTap: () => _sendSpecial('"')),
-                  _Key(label: '\'', onTap: () => _sendSpecial('\'')),
-                  _Key(label: '_', onTap: () => _sendSpecial('_')),
-                  _Key(label: '=', onTap: () => _sendSpecial('=')),
-                  _Key(label: '+', onTap: () => _sendSpecial('+')),
-                  const _Divider(),
-                  _Key(label: 'Ctrl+C', onTap: () => _sendCtrl('c')),
-                  _Key(label: 'Ctrl+D', onTap: () => _sendCtrl('d')),
-                  _Key(label: 'Ctrl+Z', onTap: () => _sendCtrl('z')),
-                  _Key(label: 'Ctrl+L', onTap: () => _sendCtrl('l')),
-                  _Key(label: 'Ctrl+U', onTap: () => _sendCtrl('u')),
-                  _Key(label: 'Ctrl+W', onTap: () => _sendCtrl('w')),
-                  const _Divider(),
-                  _Key(label: 'PGUP', onTap: () => _sendSpecial('\x1b[5~')),
-                  _Key(label: 'PGDN', onTap: () => _sendSpecial('\x1b[6~')),
-                  _Key(label: 'HOME', onTap: () => _sendSpecial('\x1b[H')),
-                  _Key(label: 'END', onTap: () => _sendSpecial('\x1b[F')),
-                  _Key(label: 'DEL', onTap: () => _sendSpecial('\x1b[3~')),
-                ],
-              ),
-            ),
-          ),
+        // ── Termux-Style Floating Shortcut & Accessory Bar ──
+        AccessoryKeyboardBar(
+          ctrlActive: _ctrlActive,
+          altActive: _altActive,
+          onToggleCtrl: () => setState(() => _ctrlActive = !_ctrlActive),
+          onToggleAlt: () => setState(() => _altActive = !_altActive),
+          onSendText: (txt) => _sendSpecial(txt),
+          onSendSpecial: (spec) => _sendSpecial(spec),
+          onSendCtrl: (ch) => _sendCtrl(ch),
+          onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
+          onPaste: _pasteFromClipboard,
+          onToggleKeyboard: _toggleSoftKeyboard,
         ),
       ],
     );
   }
-}
-
-class _Key extends StatelessWidget {
-  const _Key({required this.label, required this.onTap});
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2.5),
-      child: Material(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _KeyToggle extends StatelessWidget {
-  const _KeyToggle({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2.5),
-      child: Material(
-        color: active ? AppColors.primary : AppColors.card,
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: active ? Colors.white : AppColors.textPrimary,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _KeyWide extends StatelessWidget {
-  const _KeyWide({required this.icon, required this.onTap});
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2.5),
-      child: Material(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            child: Icon(icon, size: 15, color: AppColors.textPrimary),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Divider extends StatelessWidget {
-  const _Divider();
-  @override
-  Widget build(BuildContext context) => Container(
-        width: 1,
-        height: 22,
-        margin: const EdgeInsets.symmetric(horizontal: 4),
-        color: AppColors.border,
-      );
 }
 
 // Custom dark theme tuned for RemoteVPS

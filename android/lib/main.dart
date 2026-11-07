@@ -9,6 +9,7 @@ import 'features/servers/servers_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/more/more_screen.dart';
 import 'features/security/app_lock_screen.dart';
+import 'data/services/notification_service.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 Future<void> main() async {
@@ -18,6 +19,7 @@ Future<void> main() async {
   Hive.registerAdapter(AuthTypeAdapter());
   await Hive.openBox<ServerProfile>('servers');
   GoogleFonts.config.allowRuntimeFetching = false;
+  await NotificationService.instance.init();
   runApp(const ProviderScope(child: RemoteVpsApp()));
 }
 

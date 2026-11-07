@@ -56,17 +56,38 @@ class SecurityService {
     return savedHash == inputHash;
   }
 
+  Future<List<BiometricType>> getAvailableBiometrics() async {
+    try {
+      return await _auth.getAvailableBiometrics();
+    } catch (_) {
+      return [];
+    }
+  }
+
   Future<bool> authenticateWithBiometrics({
     String reason = 'Authenticate to access RemoteVPS',
   }) async {
     try {
+      final canCheck = await canCheckBiometrics();
+      if (!canCheck) return false;
+
+      // Try strictly biometric authentication first (Fingerprint / Face ID)
       return await _auth.authenticate(
         localizedReason: reason,
-        biometricOnly: false,
+        biometricOnly: true,
         persistAcrossBackgrounding: true,
       );
     } catch (_) {
-      return false;
+      try {
+        // Fallback to allow device passcode if pure biometrics failed on specific Android OEM
+        return await _auth.authenticate(
+          localizedReason: reason,
+          biometricOnly: false,
+          persistAcrossBackgrounding: true,
+        );
+      } catch (_) {
+        return false;
+      }
     }
   }
 }

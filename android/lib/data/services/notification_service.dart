@@ -1,0 +1,137 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
+class NotificationService {
+  NotificationService._();
+  static final NotificationService instance = NotificationService._();
+
+  final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
+  bool _initialized = false;
+
+  static const String _kTerminalChannelId = 'remotevps_terminal_channel';
+  static const String _kTerminalChannelName = 'Terminal Sessions';
+  static const String _kTerminalChannelDesc = 'Ongoing active SSH terminal sessions';
+
+  Future<void> init() async {
+    if (_initialized) return;
+
+    const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const initSettings = InitializationSettings(android: androidSettings);
+
+    try {
+      await _plugin.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: (response) {
+          debugPrint('Notification clicked: ${response.payload}');
+        },
+      );
+
+      // Request notification permissions for Android 13+ (API 33+)
+      if (Platform.isAndroid) {
+        final androidImpl = _plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+        await androidImpl?.requestNotificationsPermission();
+      }
+
+      _initialized = true;
+    } catch (e) {
+      debugPrint('NotificationService init error: $e');
+    }
+  }
+
+  /// Shows an ongoing foreground notification while a terminal session is active.
+  /// Prevents the OS from killing the background SSH socket and keeps the user informed.
+  Future<void> showTerminalActiveNotification({
+    required int id,
+    required String serverName,
+    required String host,
+    required int port,
+    String? status,
+  }) async {
+    if (!_initialized) await init();
+
+    final androidDetails = AndroidNotificationDetails(
+      _kTerminalChannelId,
+      _kTerminalChannelName,
+      channelDescription: _kTerminalChannelDesc,
+      importance: Importance.low,
+      priority: Priority.low,
+      ongoing: true,
+      autoCancel: false,
+      showWhen: true,
+      usesChronometer: false,
+      subText: 'tmux persistent session',
+      category: AndroidNotificationCategory.service,
+      icon: '@mipmap/ic_launcher',
+    );
+
+    final details = NotificationDetails(android: androidDetails);
+
+    try {
+      await _plugin.show(
+        id,
+        '🟢 Terminal Active • $serverName',
+        status ?? 'Connected to $host:$port (Session protected in background)',
+        details,
+        payload: 'terminal_$id',
+      );
+    } catch (e) {
+      debugPrint('Error showing terminal notification: $e');
+    }
+  }
+
+  /// Updates status on the active notification (e.g. running command, output summary)
+  Future<void> updateTerminalNotification({
+    required int id,
+    required String serverName,
+    required String message,
+  }) async {
+    if (!_initialized) await init();
+
+    final androidDetails = AndroidNotificationDetails(
+      _kTerminalChannelId,
+      _kTerminalChannelName,
+      channelDescription: _kTerminalChannelDesc,
+      importance: Importance.low,
+      priority: Priority.low,
+      ongoing: true,
+      autoCancel: false,
+      showWhen: true,
+      subText: 'tmux active',
+      category: AndroidNotificationCategory.service,
+      icon: '@mipmap/ic_launcher',
+    );
+
+    final details = NotificationDetails(android: androidDetails);
+
+    try {
+      await _plugin.show(
+        id,
+        '🟢 Terminal • $serverName',
+        message,
+        details,
+        payload: 'terminal_$id',
+      );
+    } catch (e) {
+      debugPrint('Error updating terminal notification: $e');
+    }
+  }
+
+  /// Cancels the ongoing notification when terminal disconnects
+  Future<void> cancelTerminalNotification(int id) async {
+    try {
+      await _plugin.cancel(id);
+    } catch (e) {
+      debugPrint('Error cancelling notification: $e');
+    }
+  }
+
+  Future<void> cancelAll() async {
+    try {
+      await _plugin.cancelAll();
+    } catch (e) {
+      debugPrint('Error cancelling all notifications: $e');
+    }
+  }
+}

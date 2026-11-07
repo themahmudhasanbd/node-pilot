@@ -6,8 +6,11 @@ A beautiful, modern Android app to manage your VPS servers via SSH and VNC Cloud
 ![Flutter](https://img.shields.io/badge/Flutter-3.x-blue) ![Kotlin](https://img.shields.io/badge/Android-📱-green) ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ## ✨ Features
-- **Biometric & PIN App Lock** — Hardware-backed Fingerprint / Face Unlock / 4-digit PIN protection via `local_auth` and Android Keystore to safeguard sensitive server credentials.
-- **Smart VNC Detection (Non-Destructive)** — Automatically scans and connects to existing user VNC servers (e.g. port 5999, 5901) without overriding existing configs. If automated setup is chosen, runs in an isolated user display without touching existing xstartup or ports.
+- **Biometric & PIN App Lock (Hardened)** — Hardware-backed Fingerprint / Face Unlock / 4-digit PIN protection via `local_auth` and Android Keystore to safeguard sensitive server credentials. Powered by `Theme.AppCompat` and `FlutterFragmentActivity` for 100% Android compatibility.
+- **Smart VNC Detection & Advanced Controls** — Automatically scans and connects to existing user VNC servers (e.g. port 5999, 5901) without overriding existing configs. Includes comprehensive VNC Settings (Fit vs 1:1 pixel scaling, mouse modes, text injection, Ctrl+Alt+Del).
+- **Auto-Open Soft Keyboard on Tap** — Tapping anywhere on the VNC canvas or window input boxes automatically summons the Android keyboard with zero friction.
+- **Floating Function Key & Shortcut Bar** — Sits directly above the Android soft keyboard for BOTH Terminal and VNC: F1 through F12 function keys, sticky Ctrl/Alt/Shift modifiers, Esc, Tab, arrows, symbols, and paste.
+- **Ongoing Foreground Session Notifications** — Shows a persistent Android system notification when a terminal session is active, preventing background socket termination and keeping tmux sessions alive.
 - **Termux-style Persistent Terminal** — Interactive PTY shell with tmux auto-attach (never lose running tasks on network drops), sticky `CTRL` & `ALT` modifier keys, pinch-to-zoom font scaling, and complete extra keys bar.
 - **RVNC-style Cloud Desktop (VNC)** — Full graphical desktop environment rendered natively on your phone.
 - **100% Private SSH Tunneling** — VNC server binds strictly to remote loopback (zero public ports open to internet). All desktop traffic is encrypted inside an internal SSH local port forward.
@@ -16,7 +19,7 @@ A beautiful, modern Android app to manage your VPS servers via SSH and VNC Cloud
 - **Modern dark UI** — Deep navy theme, Inter font, Lucide icons.
 
 ## 🚀 Quick Start
-1. Download [RemoteVPS-v0.1.5.apk](https://www.thundernexus.com/downloads/RemoteVPS-v0.1.5.apk) and install on any Android 8+ phone.
+1. Download [RemoteVPS-v0.1.6.apk](https://www.thundernexus.com/downloads/RemoteVPS-v0.1.6.apk) and install on any Android 8+ phone.
 2. Tap **+ Add Server**.
 3. Fill in host/IP, port (default 22), username, and either password or PEM private key.
 4. Tap the server card:
