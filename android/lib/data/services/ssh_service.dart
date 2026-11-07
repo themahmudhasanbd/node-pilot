@@ -13,6 +13,31 @@ class SshResult {
   bool get ok => exitCode == 0;
 }
 
+class VncTunnelSession {
+  final ServerSocket localServer;
+  final int localPort;
+  final List<Socket> clientSockets = [];
+  final List<SSHForwardChannel> channels = [];
+
+  VncTunnelSession({required this.localServer, required this.localPort});
+
+  Future<void> close() async {
+    for (final s in clientSockets) {
+      try {
+        s.destroy();
+      } catch (_) {}
+    }
+    for (final c in channels) {
+      try {
+        c.destroy();
+      } catch (_) {}
+    }
+    try {
+      await localServer.close();
+    } catch (_) {}
+  }
+}
+
 /// Manages one live SSHClient per server, kept open for the lifetime of the app.
 /// Real terminals (PTY) share this single authenticated connection.
 class SshConnectionManager {
@@ -48,6 +73,55 @@ class SshConnectionManager {
         height: rows,
       ),
     );
+    return session;
+  }
+
+  /// Opens an encrypted local SSH tunnel to the VPS VNC server on remotePort (default 5901).
+  Future<VncTunnelSession> openVncTunnel(
+    ServerProfile profile, {
+    int remotePort = 5901,
+  }) async {
+    final client = await acquire(profile);
+    final serverSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final session = VncTunnelSession(
+      localServer: serverSocket,
+      localPort: serverSocket.port,
+    );
+
+    serverSocket.listen((clientSocket) async {
+      session.clientSockets.add(clientSocket);
+      try {
+        final forwardChannel = await client.forwardLocal('127.0.0.1', remotePort);
+        session.channels.add(forwardChannel);
+
+        clientSocket.listen(
+          (data) => forwardChannel.sink.add(data),
+          onDone: () {
+            forwardChannel.close();
+            clientSocket.close();
+          },
+          onError: (_) {
+            forwardChannel.close();
+            clientSocket.close();
+          },
+        );
+
+        forwardChannel.stream.listen(
+          (data) => clientSocket.add(data),
+          onDone: () {
+            clientSocket.close();
+            forwardChannel.close();
+          },
+          onError: (_) {
+            clientSocket.close();
+            forwardChannel.close();
+          },
+        );
+      } catch (e) {
+        clientSocket.close();
+      }
+    });
+
     return session;
   }
 
@@ -178,6 +252,112 @@ class SshService {
     final res = await exec(profile, cmd, timeout: const Duration(seconds: 30));
     return ServerStats.fromRaw(res.stdout);
   }
+
+  Future<WorkspaceStatus> checkWorkspaceStatus(ServerProfile profile) async {
+    try {
+      final res = await exec(
+        profile,
+        'echo "TMUX:\$(command -v tmux >/dev/null 2>&1 && echo 1 || echo 0)"; '
+        'echo "VNC:\$( (netstat -tuln 2>/dev/null || ss -tuln 2>/dev/null) | grep -q ":5901 " && echo 1 || echo 0)"',
+        timeout: const Duration(seconds: 15),
+      );
+      final tmux = res.stdout.contains('TMUX:1');
+      final vnc = res.stdout.contains('VNC:1');
+      return WorkspaceStatus(tmuxInstalled: tmux, vncRunning: vnc, vncPort: 5901);
+    } catch (_) {
+      return const WorkspaceStatus(tmuxInstalled: false, vncRunning: false);
+    }
+  }
+
+  Stream<String> runProvisioningScript(ServerProfile profile, {required String vncPassword}) async* {
+    final client = await _manager.acquire(profile);
+    const script = r'''
+export DEBIAN_FRONTEND=noninteractive
+VNC_PASS="$1"
+echo "==> [1/4] Updating package repos..."
+if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y -qq
+    echo "==> [2/4] Installing tmux & utilities..."
+    apt-get install -y -qq tmux curl dbus-x11
+    echo "==> [3/4] Installing XFCE4 & TigerVNC..."
+    apt-get install -y -qq tigervnc-standalone-server tigervnc-common xfce4 xfce4-terminal || apt-get install -y -qq tigervnc-standalone-server openbox xterm
+elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q tmux tigervnc-server xfce4-session
+fi
+
+echo "==> [4/4] Configuring Persistent tmux & localhost VNC..."
+mkdir -p ~/.vnc
+chmod 700 ~/.vnc
+echo "$VNC_PASS" | vncpasswd -f > ~/.vnc/passwd
+chmod 600 ~/.vnc/passwd
+
+cat << 'EOF' > ~/.tmux.conf
+set -g mouse on
+set -g history-limit 20000
+set -s escape-time 10
+set -g default-terminal "screen-256color"
+set -g status-style bg='#0b132b',fg='#64d2ff'
+set -g status-left '[RemoteVPS] '
+EOF
+
+cat << 'EOF' > ~/.vnc/xstartup
+#!/bin/bash
+unset SESSION_MANAGER
+unset DBUS_SESSION_BUS_ADDRESS
+export XKL_XMODMAP_DISABLE=1
+if [ -x /usr/bin/startxfce4 ]; then
+    startxfce4 &
+elif [ -x /usr/bin/openbox-session ]; then
+    openbox-session &
+else
+    xterm &
+    twm &
+fi
+EOF
+chmod +x ~/.vnc/xstartup
+
+vncserver -kill :1 >/dev/null 2>&1 || true
+sleep 1
+vncserver :1 -localhost yes -geometry 1280x720 -depth 24
+echo "==> SETUP_FINISHED_SUCCESSFULLY"
+''';
+
+    final session = await client.execute("bash -s -- '$vncPassword'");
+    session.stdin.add(utf8.encode(script));
+    await session.stdin.close();
+
+    final controller = StreamController<String>();
+    void handleData(List<int> data) {
+      final text = utf8.decode(data, allowMalformed: true);
+      for (final line in text.split('\n')) {
+        if (line.trim().isNotEmpty) {
+          controller.add(line.trim());
+        }
+      }
+    }
+
+    session.stdout.listen(handleData);
+    session.stderr.listen(handleData);
+    session.done.then((_) {
+      controller.close();
+    });
+
+    yield* controller.stream;
+  }
+}
+
+class WorkspaceStatus {
+  final bool tmuxInstalled;
+  final bool vncRunning;
+  final int vncPort;
+
+  const WorkspaceStatus({
+    required this.tmuxInstalled,
+    required this.vncRunning,
+    this.vncPort = 5901,
+  });
+
+  bool get isFullyConfigured => tmuxInstalled && vncRunning;
 }
 
 // ──────────────────────── ServerStats ────────────────────────

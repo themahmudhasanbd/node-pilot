@@ -18,9 +18,15 @@ class CredentialVault {
   Future<String?> getPassphrase(String serverId) =>
       _storage.read(key: 'srv_${serverId}_pass');
 
+  Future<void> setVncPassword(String serverId, String vncPassword) =>
+      _storage.write(key: 'srv_${serverId}_vnc_pw', value: vncPassword);
+  Future<String?> getVncPassword(String serverId) =>
+      _storage.read(key: 'srv_${serverId}_vnc_pw');
+
   Future<void> deleteAll(String serverId) async {
     await _storage.delete(key: 'srv_${serverId}_pw');
     await _storage.delete(key: 'srv_${serverId}_key');
     await _storage.delete(key: 'srv_${serverId}_pass');
+    await _storage.delete(key: 'srv_${serverId}_vnc_pw');
   }
 }

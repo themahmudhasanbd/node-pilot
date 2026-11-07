@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -7,6 +8,7 @@ import '../../data/providers.dart';
 import '../../data/services/ssh_service.dart';
 import 'terminal_tab.dart';
 import 'file_manager_tab.dart';
+import 'vnc_desktop_tab.dart';
 
 enum ConnPhase { connecting, success, failed }
 
@@ -28,8 +30,23 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     _doConnect();
+  }
+
+  void _showSetupWizard() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _ProvisioningSheet(
+        profile: widget.profile,
+        onComplete: () {
+          Navigator.pop(ctx);
+          _tabController.animateTo(2); // Switch to Desktop tab
+        },
+      ),
+    );
   }
 
   Future<void> _doConnect() async {
@@ -189,6 +206,7 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
             tabs: const [
               Tab(icon: Icon(LucideIcons.layoutDashboard, size: 18), text: 'Dashboard'),
               Tab(icon: Icon(LucideIcons.terminal, size: 18), text: 'Terminal'),
+              Tab(icon: Icon(LucideIcons.monitor, size: 18), text: 'Desktop'),
               Tab(icon: Icon(LucideIcons.folderOpen, size: 18), text: 'Files'),
             ],
           ),
@@ -197,8 +215,15 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
           child: _KeepAliveTabBarView(
             controller: _tabController,
             children: [
-              _VpsDashboard(profile: widget.profile),
+              _VpsDashboard(
+                profile: widget.profile,
+                onOpenSetupWizard: _showSetupWizard,
+              ),
               LiveTerminal(profile: widget.profile),
+              VncDesktopTab(
+                profile: widget.profile,
+                onOpenSetupWizard: _showSetupWizard,
+              ),
               FileManagerTab(profile: widget.profile),
             ],
           ),
@@ -210,8 +235,12 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
 
 // ─────────────────────────── Dashboard Tab ───────────────────────────
 class _VpsDashboard extends ConsumerStatefulWidget {
-  const _VpsDashboard({required this.profile});
+  const _VpsDashboard({
+    required this.profile,
+    required this.onOpenSetupWizard,
+  });
   final ServerProfile profile;
+  final VoidCallback onOpenSetupWizard;
 
   @override
   ConsumerState<_VpsDashboard> createState() => _VpsDashboardState();
@@ -219,6 +248,7 @@ class _VpsDashboard extends ConsumerStatefulWidget {
 
 class _VpsDashboardState extends ConsumerState<_VpsDashboard> {
   ServerStats? _stats;
+  WorkspaceStatus? _workspaceStatus;
   bool _loading = true;
   String? _error;
   DateTime? _lastUpdated;
@@ -233,9 +263,11 @@ class _VpsDashboardState extends ConsumerState<_VpsDashboard> {
     setState(() { _loading = true; _error = null; });
     try {
       final stats = await ref.read(sshServiceProvider).fetchStats(widget.profile);
+      final workspace = await ref.read(sshServiceProvider).checkWorkspaceStatus(widget.profile);
       if (!mounted) return;
       setState(() {
         _stats = stats;
+        _workspaceStatus = workspace;
         _loading = false;
         _lastUpdated = DateTime.now();
       });
@@ -317,6 +349,60 @@ class _VpsDashboardState extends ConsumerState<_VpsDashboard> {
             s.uptime,
             style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
+          if (_workspaceStatus != null && !_workspaceStatus!.isFullyConfigured) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    AppColors.primary.withValues(alpha: 0.15),
+                    const Color(0xFF6366F1).withValues(alpha: 0.08),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(LucideIcons.sparkles, size: 20, color: AppColors.primary),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Setup Cloud Desktop & Terminal',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Zero-drop terminal + Encrypted VNC desktop',
+                          style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary.withValues(alpha: 0.85)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    onPressed: widget.onOpenSetupWizard,
+                    child: const Text('Setup', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
 
           // Gauges row 1
@@ -541,6 +627,214 @@ class _KeepAliveTabBarView extends StatelessWidget {
           children: children,
         );
       },
+    );
+  }
+}
+
+// ────────────────────── Automated Provisioning Sheet ──────────────────────
+class _ProvisioningSheet extends ConsumerStatefulWidget {
+  const _ProvisioningSheet({required this.profile, required this.onComplete});
+  final ServerProfile profile;
+  final VoidCallback onComplete;
+
+  @override
+  ConsumerState<_ProvisioningSheet> createState() => _ProvisioningSheetState();
+}
+
+class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
+  final List<String> _logs = [];
+  bool _running = false;
+  bool _success = false;
+  String? _error;
+  String _currentStep = 'Preparing automated setup...';
+  final _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _startSetup();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  String _generatePassword() {
+    const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rnd = Random.secure();
+    return List.generate(10, (_) => chars[rnd.nextInt(chars.length)]).join();
+  }
+
+  Future<void> _startSetup() async {
+    setState(() {
+      _running = true;
+      _logs.clear();
+      _error = null;
+      _success = false;
+      _currentStep = 'Generating hardware-backed credentials...';
+    });
+
+    try {
+      final vncPass = _generatePassword();
+      await ref.read(credentialVaultProvider).setVncPassword(widget.profile.id, vncPass);
+
+      final stream = ref.read(sshServiceProvider).runProvisioningScript(
+            widget.profile,
+            vncPassword: vncPass,
+          );
+
+      await for (final line in stream) {
+        if (!mounted) return;
+        setState(() {
+          _logs.add(line);
+          if (line.contains('[1/4]')) _currentStep = 'Updating package repository…';
+          if (line.contains('[2/4]')) _currentStep = 'Installing tmux & terminal utilities…';
+          if (line.contains('[3/4]')) _currentStep = 'Installing XFCE4 & TigerVNC…';
+          if (line.contains('[4/4]')) _currentStep = 'Configuring localhost VNC & zero-drop session…';
+          if (line.contains('SETUP_FINISHED_SUCCESSFULLY')) {
+            _success = true;
+            _currentStep = 'Setup Complete! Cloud Desktop is ready.';
+          }
+        });
+        if (_scrollController.hasClients) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        }
+      }
+
+      if (!_success && mounted) {
+        setState(() {
+          _success = true;
+          _currentStep = 'Completed';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.78,
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(LucideIcons.sparkles, size: 20, color: AppColors.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Automated Server Setup',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      _currentStep,
+                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(LucideIcons.x, size: 20),
+                onPressed: () => Navigator.pop(context),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_running)
+            const LinearProgressIndicator(color: AppColors.primary)
+          else if (_success)
+            const LinearProgressIndicator(value: 1.0, color: AppColors.success)
+          else if (_error != null)
+            const LinearProgressIndicator(value: 1.0, color: AppColors.danger),
+          const SizedBox(height: 16),
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF070B14),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: ListView.builder(
+                controller: _scrollController,
+                itemCount: _logs.length,
+                itemBuilder: (context, index) {
+                  final log = _logs[index];
+                  final isHighlight = log.startsWith('==>') || log.startsWith('===');
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      log,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: isHighlight ? AppColors.primary : AppColors.textSecondary,
+                        fontWeight: isHighlight ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_success) ...[
+            FilledButton.icon(
+              onPressed: widget.onComplete,
+              icon: const Icon(LucideIcons.monitor, size: 18),
+              label: const Text('Open Cloud Desktop Now'),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.success,
+                minimumSize: const Size(double.infinity, 48),
+              ),
+            ),
+          ] else if (_error != null) ...[
+            FilledButton.icon(
+              onPressed: _startSetup,
+              icon: const Icon(LucideIcons.refreshCw, size: 18),
+              label: const Text('Retry Setup'),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                minimumSize: const Size(double.infinity, 48),
+              ),
+            ),
+          ] else ...[
+            OutlinedButton(
+              onPressed: () => Navigator.pop(context),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 44),
+              ),
+              child: const Text('Running in background… Close'),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

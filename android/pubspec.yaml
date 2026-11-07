@@ -1,7 +1,7 @@
 name: remotevps
 description: "RemoteVPS — Manage your VPS servers from your pocket via SSH."
 publish_to: 'none'
-version: 0.1.3+4
+version: 0.1.4+5
 
 environment:
   sdk: ^3.13.4
@@ -20,6 +20,7 @@ dependencies:
   google_fonts: ^6.3.2
   xterm: ^4.0.0
   file_picker: ^13.3.2
+  flutter_rfb: ^0.6.2
 
 dev_dependencies:
   flutter_test:

@@ -15,3 +15,19 @@
 - Pub cache issue: IPv6 blackholed on VPS - pub get stalls. Workaround: hive_ce 2.22.0 manually placed in cache.
 - Gradle daemon killed by earlyoom several times due to 7.6GB total RAM + 1GB available. Fix: reduced heap to 1GB, single worker.
 - Docs: README.md + LICENSE (MIT) ready for public launch.
+
+## 2026-11-07 — Phase 2: Termux Terminal & Secure RVNC Cloud Desktop
+- **GitHub Repository**: Initialized local git repo, configured clean `.gitignore` (excluding backup binaries), and published to private remote `themahmudhasanbd/RemoteVPS`.
+- **Termux-style Terminal**:
+  - Implemented persistent session auto-attach using `tmux new-session -A -s remotevps` so network drop or app background killing retains all tasks.
+  - Added Termux-style sticky modifier keys (`CTRL`, `ALT`) with visual active state.
+  - Added pinch-to-zoom and explicit +/- font scaling on live terminal.
+  - Added clipboard paste, clear screen, and extended key row.
+- **RVNC / bVNC-style Cloud Desktop**:
+  - Implemented secure SSH local port forwarding in `dartssh2` (bridging loopback ServerSocket -> SSH direct-tcpip channel).
+  - VNC server on VPS is bound exclusively to `127.0.0.1:5901` (zero public ports open to internet).
+  - Integrated `flutter_rfb` with interactive zoom/pan surface and floating quick-actions bar (soft keyboard, reconnect, scale fit).
+- **1-Click Server Provisioning Script**:
+  - Created `scripts/setup-remotevps.sh` that installs tmux, TigerVNC, and lightweight XFCE4 desktop.
+  - Created in-app `_ProvisioningSheet` with live log streaming and automated Android Keystore password generation.
+- **Release**: Built `RemoteVPS-v0.1.4-release.apk` (61.3 MB) and published to public downloads.

@@ -10,9 +10,12 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
 
-/// A real, fully interactive SSH terminal backed by a PTY shell.
-/// Session persists across tab switches / keyboard opening-closing.
-/// Only leaves the app (or explicit disconnect) kills it.
+/// A real, fully interactive Termux-style SSH terminal backed by a PTY shell.
+/// Features:
+/// - Persistent session (auto-attaches to tmux session so network drops don't lose tasks)
+/// - Termux-style sticky modifier keys (CTRL, ALT)
+/// - Pinch-to-zoom & manual font scaling
+/// - Comprehensive extra keys row
 class LiveTerminal extends ConsumerStatefulWidget {
   const LiveTerminal({super.key, required this.profile});
   final ServerProfile profile;
@@ -30,9 +33,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   final _terminalController = TerminalController();
   bool _booting = true;
   String? _error;
-  
 
-  // Ctrl toggles so next key is sent as Ctrl+X
+  // Termux modifiers
+  bool _ctrlActive = false;
+  bool _altActive = false;
+  double _fontSize = 13.5;
+  double _baseFontSize = 13.5;
 
   @override
   bool get wantKeepAlive => true;
@@ -45,21 +51,34 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   Future<void> _start() async {
     if (!mounted) return;
-    setState(() { _booting = true; _error = null; });
+    setState(() {
+      _booting = true;
+      _error = null;
+    });
     try {
       _terminal ??= Terminal(
         maxLines: 10000,
         onOutput: (data) {
+          if (_ctrlActive && data.length == 1) {
+            _sendCtrl(data);
+            setState(() => _ctrlActive = false);
+            return;
+          }
+          if (_altActive && data.length == 1) {
+            _session?.write(utf8.encode('\x1b$data'));
+            setState(() => _altActive = false);
+            return;
+          }
           _session?.write(utf8.encode(data));
         },
       );
       _terminal!.onResize = (w, h, pw, ph) => _session?.resizeTerminal(w, h, pw, ph);
 
       final session = await ref.read(connectionManagerProvider).openShell(
-        widget.profile,
-        cols: 80,
-        rows: 24,
-      );
+            widget.profile,
+            cols: 80,
+            rows: 24,
+          );
       if (!mounted) {
         session.close();
         return;
@@ -76,6 +95,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         _terminal?.write('\r\n\x1b[90m[Session closed - reconnect to start a new one]\x1b[0m\r\n');
       });
 
+      // Auto-attach tmux persistent session if available on server
+      Future.delayed(const Duration(milliseconds: 350), () {
+        _session?.write(utf8.encode(
+          'if command -v tmux >/dev/null 2>&1; then '
+          'tmux new-session -A -s remotevps; '
+          'fi\n',
+        ));
+      });
+
       setState(() => _booting = false);
     } catch (e) {
       if (!mounted) return;
@@ -87,25 +115,36 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   }
 
   void _sendSpecial(String data) {
-    _session?.write(utf8.encode(data));
+    if (_altActive) {
+      _session?.write(utf8.encode('\x1b$data'));
+      setState(() => _altActive = false);
+    } else {
+      _session?.write(utf8.encode(data));
+    }
     _focusNode.requestFocus();
-
   }
 
   void _sendCtrl(String ch) {
-    // Ctrl+letter -> ascii code of the letter minus 64
     final code = ch.toUpperCase().codeUnitAt(0) - 64;
     if (code >= 1 && code <= 26) {
       _session?.write(Uint8List.fromList([code]));
+    } else {
+      _session?.write(utf8.encode(ch));
     }
     _focusNode.requestFocus();
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (data?.text != null && data!.text!.isNotEmpty) {
+      _session?.write(utf8.encode(data.text!));
+      _focusNode.requestFocus();
+    }
   }
 
   @override
   void dispose() {
     _outSub?.cancel();
-    // NOTE: do NOT close the SSH session here.
-    // The session stays alive as long as the connection manager holds the client.
     _focusNode.dispose();
     _terminalController.dispose();
     super.dispose();
@@ -121,7 +160,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           children: [
             CircularProgressIndicator(color: AppColors.primary),
             SizedBox(height: 14),
-            Text('Opening SSH shell…', style: TextStyle(color: AppColors.textSecondary)),
+            Text('Connecting to persistent shell…',
+                style: TextStyle(color: AppColors.textSecondary)),
           ],
         ),
       );
@@ -135,7 +175,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             children: [
               const Icon(LucideIcons.alertTriangle, size: 40, color: AppColors.warning),
               const SizedBox(height: 16),
-              Text(_error!, textAlign: TextAlign.center,
+              Text(_error!,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
               const SizedBox(height: 20),
               FilledButton.icon(
@@ -149,28 +190,129 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       );
     }
 
-    // resizeToAvoidBottomInset handled by parent Scaffold.
-    // Wrap in MediaQuery viewInsets handler so keyboard doesn't push the terminal off
     return Column(
       children: [
-        Expanded(
-          child: TerminalView(
-            _terminal!,
-            controller: _terminalController,
-            autofocus: false,
-            focusNode: _focusNode,
-            onTapUp: (details, cell) => _focusNode.requestFocus(),
-            deleteDetection: true,
-            backgroundOpacity: 1,
-            theme: _remoteVpsTerminalTheme,
-            textStyle: const TerminalStyle(fontSize: 13.5, fontFamily: 'monospace', height: 1.35),
-            padding: const EdgeInsets.all(10),
-            hardwareKeyboardOnly: false,
-            keyboardType: TextInputType.text,
+        // ── Termux Quick Top Utility Bar ──
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          color: const Color(0xFF070B14),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.4), width: 1),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle, size: 7, color: Color(0xFF34D399)),
+                    SizedBox(width: 4),
+                    Text(
+                      'PERSISTENT',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF34D399),
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              // Font size controls
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                icon: const Icon(LucideIcons.zoomOut, size: 15, color: AppColors.textSecondary),
+                tooltip: 'Decrease font',
+                onPressed: () {
+                  if (_fontSize > 9) {
+                    setState(() => _fontSize = (_fontSize - 1).clamp(9.0, 24.0));
+                  }
+                },
+              ),
+              Text(
+                '${_fontSize.toStringAsFixed(1)} pt',
+                style: const TextStyle(fontSize: 10, color: AppColors.textSecondary, fontFamily: 'monospace'),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                icon: const Icon(LucideIcons.zoomIn, size: 15, color: AppColors.textSecondary),
+                tooltip: 'Increase font',
+                onPressed: () {
+                  if (_fontSize < 24) {
+                    setState(() => _fontSize = (_fontSize + 1).clamp(9.0, 24.0));
+                  }
+                },
+              ),
+              const SizedBox(width: 4),
+              // Paste
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                icon: const Icon(LucideIcons.clipboardPaste, size: 15, color: AppColors.textSecondary),
+                tooltip: 'Paste',
+                onPressed: _pasteFromClipboard,
+              ),
+              // Clear screen
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                icon: const Icon(LucideIcons.trash2, size: 15, color: AppColors.textSecondary),
+                tooltip: 'Clear screen',
+                onPressed: () => _sendCtrl('l'),
+              ),
+              // Reconnect
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                icon: const Icon(LucideIcons.refreshCw, size: 15, color: AppColors.textSecondary),
+                tooltip: 'Reconnect',
+                onPressed: _start,
+              ),
+            ],
           ),
         ),
 
-        // ── Special keys bar ──
+        // ── Terminal Viewport with Pinch-to-Zoom ──
+        Expanded(
+          child: GestureDetector(
+            onScaleStart: (details) => _baseFontSize = _fontSize,
+            onScaleUpdate: (details) {
+              if (details.scale != 1.0) {
+                final newSize = (_baseFontSize * details.scale).clamp(9.0, 24.0);
+                if ((newSize - _fontSize).abs() > 0.5) {
+                  setState(() => _fontSize = newSize);
+                }
+              }
+            },
+            child: TerminalView(
+              _terminal!,
+              controller: _terminalController,
+              autofocus: false,
+              focusNode: _focusNode,
+              onTapUp: (details, cell) => _focusNode.requestFocus(),
+              deleteDetection: true,
+              backgroundOpacity: 1,
+              theme: _remoteVpsTerminalTheme,
+              textStyle: TerminalStyle(
+                fontSize: _fontSize,
+                fontFamily: 'monospace',
+                height: 1.35,
+              ),
+              padding: const EdgeInsets.all(10),
+              hardwareKeyboardOnly: false,
+              keyboardType: TextInputType.text,
+            ),
+          ),
+        ),
+
+        // ── Termux-Style Special Keys Bar ──
         Container(
           decoration: const BoxDecoration(
             color: AppColors.surface,
@@ -180,11 +322,21 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             top: false,
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
               child: Row(
                 children: [
                   _Key(label: 'ESC', onTap: () => _sendSpecial('\x1b')),
-                  _Key(label: 'TAB', onTap: () => _sendSpecial('	')),
+                  _Key(label: 'TAB', onTap: () => _sendSpecial('\t')),
+                  _KeyToggle(
+                    label: 'CTRL',
+                    active: _ctrlActive,
+                    onTap: () => setState(() => _ctrlActive = !_ctrlActive),
+                  ),
+                  _KeyToggle(
+                    label: 'ALT',
+                    active: _altActive,
+                    onTap: () => setState(() => _altActive = !_altActive),
+                  ),
                   const _Divider(),
                   _KeyWide(icon: LucideIcons.arrowUp, onTap: () => _sendSpecial('\x1b[A')),
                   _KeyWide(icon: LucideIcons.arrowDown, onTap: () => _sendSpecial('\x1b[B')),
@@ -193,11 +345,23 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                   const _Divider(),
                   _Key(label: '/', onTap: () => _sendSpecial('/')),
                   _Key(label: '-', onTap: () => _sendSpecial('-')),
-                  _Key(label: '|', onTap: () => _sendSpecial('|')),
                   _Key(label: '~', onTap: () => _sendSpecial('~')),
+                  _Key(label: '|', onTap: () => _sendSpecial('|')),
+                  _Key(label: '\\', onTap: () => _sendSpecial('\\')),
+                  _Key(label: '`', onTap: () => _sendSpecial('`')),
+                  _Key(label: '\$', onTap: () => _sendSpecial('\$')),
+                  _Key(label: '&', onTap: () => _sendSpecial('&')),
+                  _Key(label: ';', onTap: () => _sendSpecial(';')),
+                  _Key(label: ':', onTap: () => _sendSpecial(':')),
+                  _Key(label: '"', onTap: () => _sendSpecial('"')),
+                  _Key(label: '\'', onTap: () => _sendSpecial('\'')),
+                  _Key(label: '_', onTap: () => _sendSpecial('_')),
+                  _Key(label: '=', onTap: () => _sendSpecial('=')),
+                  _Key(label: '+', onTap: () => _sendSpecial('+')),
                   const _Divider(),
                   _Key(label: 'Ctrl+C', onTap: () => _sendCtrl('c')),
                   _Key(label: 'Ctrl+D', onTap: () => _sendCtrl('d')),
+                  _Key(label: 'Ctrl+Z', onTap: () => _sendCtrl('z')),
                   _Key(label: 'Ctrl+L', onTap: () => _sendCtrl('l')),
                   _Key(label: 'Ctrl+U', onTap: () => _sendCtrl('u')),
                   _Key(label: 'Ctrl+W', onTap: () => _sendCtrl('w')),
@@ -206,6 +370,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                   _Key(label: 'PGDN', onTap: () => _sendSpecial('\x1b[6~')),
                   _Key(label: 'HOME', onTap: () => _sendSpecial('\x1b[H')),
                   _Key(label: 'END', onTap: () => _sendSpecial('\x1b[F')),
+                  _Key(label: 'DEL', onTap: () => _sendSpecial('\x1b[3~')),
                 ],
               ),
             ),
@@ -224,18 +389,23 @@ class _Key extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 2.5),
       child: Material(
         color: AppColors.card,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(6),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(6),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Text(
               label,
-              style: const TextStyle(color: AppColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                fontFamily: 'monospace',
+              ),
             ),
           ),
         ),
@@ -244,6 +414,43 @@ class _Key extends StatelessWidget {
   }
 }
 
+class _KeyToggle extends StatelessWidget {
+  const _KeyToggle({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2.5),
+      child: Material(
+        color: active ? AppColors.primary : AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: active ? Colors.white : AppColors.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _KeyWide extends StatelessWidget {
   const _KeyWide({required this.icon, required this.onTap});
@@ -253,16 +460,16 @@ class _KeyWide extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 2.5),
       child: Material(
         color: AppColors.card,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(6),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(6),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Icon(icon, size: 16, color: AppColors.textPrimary),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Icon(icon, size: 15, color: AppColors.textPrimary),
           ),
         ),
       ),
@@ -274,7 +481,9 @@ class _Divider extends StatelessWidget {
   const _Divider();
   @override
   Widget build(BuildContext context) => Container(
-        width: 1, height: 24, margin: const EdgeInsets.symmetric(horizontal: 6),
+        width: 1,
+        height: 22,
+        margin: const EdgeInsets.symmetric(horizontal: 4),
         color: AppColors.border,
       );
 }
