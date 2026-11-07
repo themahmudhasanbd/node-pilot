@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -82,16 +81,25 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.bg,
+      backgroundColor: AppColors.bgOf(context),
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(widget.profile.name,
-                style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                  color: AppColors.textPrimaryOf(context),
+                )),
             Text(
               '${widget.profile.username}@${widget.profile.host}:${widget.profile.port}',
-              style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary, fontFamily: 'monospace'),
+              style: TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondaryOf(context),
+                fontFamily: 'monospace',
+              ),
             ),
           ],
         ),
@@ -187,48 +195,35 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   Widget _buildTabView() {
     return Column(
       children: [
-        // iOS 26 Segmented frosted pill tab bar
+        // Grounded, high-contrast segmented control
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xB3111C35),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-                ),
-                child: TabBar(
-                  controller: _tabController,
-                  dividerColor: Colors.transparent,
-                  indicatorSize: TabBarIndicatorSize.tab,
-                  indicator: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [AppColors.primary, Color(0xFF818CF8)],
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppColors.primary.withValues(alpha: 0.35),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  labelColor: Colors.white,
-                  unselectedLabelColor: AppColors.textSecondary,
-                  labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-                  unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
-                  tabs: const [
-                    Tab(icon: Icon(LucideIcons.gauge, size: 16), text: 'Stats'),
-                    Tab(icon: Icon(LucideIcons.terminal, size: 16), text: 'Terminal'),
-                    Tab(icon: Icon(LucideIcons.monitor, size: 16), text: 'Desktop'),
-                    Tab(icon: Icon(LucideIcons.folder, size: 16), text: 'Files'),
-                  ],
-                ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Container(
+            height: 42,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceOf(context),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.borderOf(context), width: 1),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              dividerColor: Colors.transparent,
+              indicatorSize: TabBarIndicatorSize.tab,
+              indicator: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary,
+                borderRadius: BorderRadius.circular(8),
               ),
+              labelColor: Colors.white,
+              unselectedLabelColor: AppColors.textSecondaryOf(context),
+              labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+              unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+              tabs: const [
+                Tab(icon: Icon(LucideIcons.gauge, size: 15), text: 'Stats'),
+                Tab(icon: Icon(LucideIcons.terminal, size: 15), text: 'Terminal'),
+                Tab(icon: Icon(LucideIcons.monitor, size: 15), text: 'Desktop'),
+                Tab(icon: Icon(LucideIcons.folder, size: 15), text: 'Files'),
+              ],
             ),
           ),
         ),
@@ -380,36 +375,38 @@ class _ServerStatsTabState extends ConsumerState<_ServerStatsTab> {
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(20),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                      child: Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xB3111C35),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+                  child: Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: AppColors.cardOf(context),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.borderOf(context), width: 1),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(LucideIcons.clock, size: 20, color: AppColors.primary),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Uptime',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textSecondaryOf(context),
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Icon(LucideIcons.clock, size: 20, color: AppColors.accent),
-                            const SizedBox(height: 12),
-                            const Text(
-                              'Uptime',
-                              style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              stats.uptime,
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                        const SizedBox(height: 4),
+                        Text(
+                          stats.uptime,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textPrimaryOf(context),
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
@@ -429,56 +426,54 @@ class _ServerStatsTabState extends ConsumerState<_ServerStatsTab> {
 
   Widget _buildWorkspaceStatusCard(WorkspaceStatus ws) {
     final fullySetup = ws.isFullyConfigured;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: fullySetup
-                ? const Color(0xFF10B981).withValues(alpha: 0.1)
-                : AppColors.primary.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: fullySetup
-                  ? const Color(0xFF10B981).withValues(alpha: 0.3)
-                  : AppColors.primary.withValues(alpha: 0.3),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: fullySetup
+            ? const Color(0xFF10B981).withValues(alpha: 0.1)
+            : AppColors.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: fullySetup
+              ? const Color(0xFF10B981).withValues(alpha: 0.3)
+              : AppColors.primary.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(
-                    fullySetup ? LucideIcons.checkCircle2 : LucideIcons.sparkles,
-                    color: fullySetup ? const Color(0xFF34D399) : AppColors.accent,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    fullySetup ? 'Workspace Fully Active' : 'Setup Cloud Desktop & TMUX',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                  const Spacer(),
-                  if (!fullySetup)
-                    FilledButton.tonal(
-                      onPressed: widget.onOpenWizard,
-                      child: const Text('Setup Now', style: TextStyle(fontSize: 12)),
-                    ),
-                ],
+              Icon(
+                fullySetup ? LucideIcons.checkCircle2 : LucideIcons.sparkles,
+                color: fullySetup ? const Color(0xFF10B981) : AppColors.primary,
+                size: 20,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(width: 10),
               Text(
-                fullySetup
-                    ? 'Persistent TMUX shells and encrypted VNC are ready. Your terminal sessions stay alive in the background.'
-                    : '1-click automated setup deploys an isolated X11 desktop and tmux persistence without touching existing configs.',
-                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
+                fullySetup ? 'Workspace Fully Active' : 'Setup Cloud Desktop & TMUX',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  color: AppColors.textPrimaryOf(context),
+                ),
               ),
+              const Spacer(),
+              if (!fullySetup)
+                FilledButton.tonal(
+                  onPressed: widget.onOpenWizard,
+                  child: const Text('Setup Now', style: TextStyle(fontSize: 12)),
+                ),
             ],
           ),
-        ),
+          const SizedBox(height: 8),
+          Text(
+            fullySetup
+                ? 'Persistent TMUX shells and encrypted VNC are ready. Your terminal sessions stay alive in the background.'
+                : '1-click automated setup deploys an isolated X11 desktop and tmux persistence without touching existing configs.',
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondaryOf(context), height: 1.4),
+          ),
+        ],
       ),
     );
   }
@@ -501,46 +496,42 @@ class _GaugeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xB3111C35),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.cardOf(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.borderOf(context), width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Icon(icon, size: 18, color: color),
-                  Text(
-                    '${percentage.toInt()}%',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: color),
-                  ),
-                ],
+              Icon(icon, size: 18, color: color),
+              Text(
+                '${percentage.toInt()}%',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: color),
               ),
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: (percentage / 100).clamp(0.0, 1.0),
-                  backgroundColor: Colors.white.withValues(alpha: 0.08),
-                  valueColor: AlwaysStoppedAnimation<Color>(color),
-                  minHeight: 5,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(title, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600)),
-              Text(subtitle, style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
             ],
           ),
-        ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: (percentage / 100).clamp(0.0, 1.0),
+              backgroundColor: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.black.withValues(alpha: 0.06),
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+              minHeight: 5,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(title, style: TextStyle(fontSize: 12, color: AppColors.textSecondaryOf(context), fontWeight: FontWeight.w600)),
+          Text(subtitle, style: TextStyle(fontSize: 11, color: AppColors.textMutedOf(context))),
+        ],
       ),
     );
   }
@@ -629,21 +620,17 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          height: MediaQuery.of(context).size.height * 0.78,
-          decoration: BoxDecoration(
-            color: const Color(0xF20B1222),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-          ),
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.78,
+      decoration: BoxDecoration(
+        color: AppColors.surfaceOf(context),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border.all(color: AppColors.borderOf(context), width: 1),
+      ),
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
               Center(
                 child: Container(
                   width: 40,
@@ -759,8 +746,6 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
               ],
             ],
           ),
-        ),
-      ),
-    );
+        );
   }
 }

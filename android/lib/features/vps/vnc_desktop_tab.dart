@@ -286,6 +286,24 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (data?.text != null && data!.text!.isNotEmpty) {
       await _sendTextDirect(data.text!);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Pasted ${data.text!.length} characters to remote desktop'),
+            duration: const Duration(seconds: 1),
+            backgroundColor: const Color(0xFF10B981),
+          ),
+        );
+      }
+    } else {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Clipboard is empty'),
+            duration: Duration(seconds: 1),
+          ),
+        );
+      }
     }
   }
 
@@ -327,7 +345,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.surface,
+      backgroundColor: AppColors.surfaceOf(context),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -346,7 +364,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                         width: 40,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: AppColors.border,
+                          color: AppColors.borderOf(context),
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -356,9 +374,13 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                       children: [
                         const Icon(LucideIcons.slidersHorizontal, color: AppColors.primary, size: 20),
                         const SizedBox(width: 10),
-                        const Text(
+                        Text(
                           'VNC Desktop & Input Settings',
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimaryOf(context),
+                          ),
                         ),
                         const Spacer(),
                         Container(
@@ -382,12 +404,12 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                     const SizedBox(height: 18),
 
                     // ── Interaction & Mouse Mode ──
-                    const Text(
+                    Text(
                       'INTERACTION & MOUSE MODE',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
+                        color: AppColors.textSecondaryOf(context),
                         letterSpacing: 0.8,
                       ),
                     ),
@@ -423,7 +445,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                           : _interactionMode == VncInteractionMode.trackpad
                               ? '• Trackpad Mode: Drag finger to move visible mouse cursor. 2-finger scroll = Wheel up/down.'
                               : '• Pan/Zoom Mode: Drag freely to pan and pinch-to-zoom across high-res displays.',
-                      style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                      style: TextStyle(fontSize: 11, color: AppColors.textSecondaryOf(context)),
                     ),
 
                     if (_interactionMode == VncInteractionMode.trackpad) ...[
@@ -624,12 +646,20 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Send Text to Remote Desktop', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        backgroundColor: AppColors.cardOf(context),
+        title: Text(
+          'Send Text to Remote Desktop',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: AppColors.textPrimaryOf(context),
+          ),
+        ),
         content: TextField(
           controller: controller,
           maxLines: 5,
           autofocus: true,
+          style: TextStyle(color: AppColors.textPrimaryOf(context), fontSize: 13),
           decoration: const InputDecoration(
             hintText: 'Type or paste commands/text to inject directly into active window...',
             border: OutlineInputBorder(),

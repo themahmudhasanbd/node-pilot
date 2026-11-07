@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -107,8 +106,10 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+
     return Scaffold(
-      backgroundColor: AppColors.bg,
+      backgroundColor: AppColors.bgOf(context),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -116,45 +117,34 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                    child: Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        gradient: RadialGradient(
-                          colors: [
-                            AppColors.primary.withValues(alpha: 0.3),
-                            Colors.transparent,
-                          ],
-                        ),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: AppColors.primary.withValues(alpha: 0.3),
-                          width: 1.5,
-                        ),
-                      ),
-                      child: const Icon(LucideIcons.shieldCheck, size: 44, color: AppColors.accent),
+                Container(
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: primary.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: primary.withValues(alpha: 0.25),
+                      width: 1.5,
                     ),
                   ),
+                  child: Icon(LucideIcons.shieldCheck, size: 40, color: primary),
                 ),
-                const SizedBox(height: 24),
-                const Text(
+                const SizedBox(height: 20),
+                Text(
                   'RemoteVPS Protected',
                   style: TextStyle(
-                    fontSize: 22,
+                    fontSize: 20,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                    color: AppColors.textPrimary,
+                    letterSpacing: -0.4,
+                    color: AppColors.textPrimaryOf(context),
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'Enter device passcode or scan biometrics',
-                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                  style: TextStyle(color: AppColors.textSecondaryOf(context), fontSize: 13),
                 ),
-                const SizedBox(height: 28),
+                const SizedBox(height: 24),
 
                 // PIN Dots
                 Row(
@@ -162,62 +152,54 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
                   children: List.generate(6, (i) {
                     final filled = i < _pin.length;
                     return Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 8),
-                      width: 14,
-                      height: 14,
+                      margin: const EdgeInsets.symmetric(horizontal: 7),
+                      width: 13,
+                      height: 13,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: filled ? AppColors.accent : Colors.transparent,
+                        color: filled ? primary : Colors.transparent,
                         border: Border.all(
-                          color: filled ? AppColors.accent : Colors.white.withValues(alpha: 0.25),
-                          width: 2,
+                          color: filled ? primary : AppColors.borderOf(context),
+                          width: 1.5,
                         ),
-                        boxShadow: filled
-                            ? [
-                                BoxShadow(
-                                  color: AppColors.accent.withValues(alpha: 0.5),
-                                  blurRadius: 10,
-                                ),
-                              ]
-                            : null,
                       ),
                     );
                   }),
                 ),
 
                 if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(_error!, style: const TextStyle(color: AppColors.danger, fontSize: 13, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 14),
+                  Text(_error!, style: const TextStyle(color: AppColors.danger, fontSize: 12.5, fontWeight: FontWeight.w600)),
                 ] else ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                 ],
 
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
 
                 // Keypad
                 Container(
-                  constraints: const BoxConstraints(maxWidth: 290),
+                  constraints: const BoxConstraints(maxWidth: 280),
                   child: Column(
                     children: [
                       _buildRow(['1', '2', '3']),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       _buildRow(['4', '5', '6']),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       _buildRow(['7', '8', '9']),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
                           if (_biometricAvailable)
                             IconButton(
-                              icon: const Icon(LucideIcons.fingerprint, size: 28, color: AppColors.accent),
+                              icon: Icon(LucideIcons.fingerprint, size: 28, color: primary),
                               onPressed: _promptBiometrics,
                             )
                           else
-                            const SizedBox(width: 68),
+                            const SizedBox(width: 64),
                           _buildNumBtn('0'),
                           IconButton(
-                            icon: const Icon(LucideIcons.delete, size: 24, color: AppColors.textSecondary),
+                            icon: Icon(LucideIcons.delete, size: 22, color: AppColors.textSecondaryOf(context)),
                             onPressed: _onBackspace,
                           ),
                         ],
@@ -243,19 +225,23 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
   Widget _buildNumBtn(String digit) {
     return InkWell(
       onTap: () => _onDigit(digit),
-      borderRadius: BorderRadius.circular(36),
+      borderRadius: BorderRadius.circular(32),
       child: Container(
-        width: 68,
-        height: 68,
+        width: 64,
+        height: 64,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: Colors.white.withValues(alpha: 0.06),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+          color: AppColors.cardOf(context),
+          border: Border.all(color: AppColors.borderOf(context)),
         ),
         alignment: Alignment.center,
         child: Text(
           digit,
-          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w600, color: Colors.white),
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textPrimaryOf(context),
+          ),
         ),
       ),
     );

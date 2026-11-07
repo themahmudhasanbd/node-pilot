@@ -31,6 +31,15 @@ class ServersNotifier extends AsyncNotifier<List<ServerProfile>> {
     ref.invalidateSelf();
   }
 
+  Future<void> updateServer(
+    ServerProfile profile, {
+    String? password,
+    String? privateKey,
+    String? passphrase,
+  }) async {
+    await add(profile, password: password, privateKey: privateKey, passphrase: passphrase);
+  }
+
   void refresh() => ref.invalidateSelf();
 
   Future<void> delete(String id) async {

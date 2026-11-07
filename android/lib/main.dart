@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,15 +24,19 @@ Future<void> main() async {
   runApp(const ProviderScope(child: RemoteVpsApp()));
 }
 
-class RemoteVpsApp extends StatelessWidget {
+class RemoteVpsApp extends ConsumerWidget {
   const RemoteVpsApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
+
     return MaterialApp(
-      title: 'RemoteVPS Pro',
+      title: 'RemoteVPS',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark,
+      themeMode: themeMode,
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
       home: const HomeShell(),
     );
   }
@@ -105,18 +108,22 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   @override
   Widget build(BuildContext context) {
     if (!_checkedLock) {
-      return const Scaffold(
-        backgroundColor: AppColors.bg,
-        body: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+      return Scaffold(
+        backgroundColor: AppColors.bgOf(context),
+        body: const Center(
+          child: CircularProgressIndicator(color: AppColors.primary),
+        ),
       );
     }
 
     if (_isLocked) {
-      return AppLockScreen(
-        onUnlocked: () => setState(() {
-          _isLocked = false;
-          _sessionAuthenticated = true;
-          _pausedAt = null;
+      return Scaffold(
+        backgroundColor: AppColors.bgOf(context),
+        body: AppLockScreen(onUnlocked: () {
+          setState(() {
+            _isLocked = false;
+            _sessionAuthenticated = true;
+          });
         }),
       );
     }
@@ -127,42 +134,29 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       const MoreScreen(),
     ];
 
+    final surface = AppColors.surfaceOf(context);
+    final border = AppColors.borderOf(context);
+
     return Scaffold(
-      extendBody: true,
+      backgroundColor: AppColors.bgOf(context),
       body: IndexedStack(index: _index, children: screens),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(32),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: const Color(0xE60B1222), // 90% obsidian glass
-                  borderRadius: BorderRadius.circular(32),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.12),
-                    width: 1.2,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      blurRadius: 24,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _buildNavItem(0, LucideIcons.server, 'Fleet'),
-                    _buildNavItem(1, LucideIcons.sparkles, 'Discover'),
-                    _buildNavItem(2, LucideIcons.slidersHorizontal, 'Settings'),
-                  ],
-                ),
-              ),
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: surface,
+          border: Border(
+            top: BorderSide(color: border, width: 1),
+          ),
+        ),
+        child: SafeArea(
+          child: SizedBox(
+            height: 56,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _buildNavItem(0, LucideIcons.server, 'Fleet'),
+                _buildNavItem(1, LucideIcons.wrench, 'Tools'),
+                _buildNavItem(2, LucideIcons.settings, 'Settings'),
+              ],
             ),
           ),
         ),
@@ -172,47 +166,46 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
   Widget _buildNavItem(int index, IconData icon, String label) {
     final isSelected = _index == index;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        HapticFeedback.lightImpact();
-        setState(() => _index = index);
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.primary.withValues(alpha: 0.2)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isSelected
-                ? AppColors.primary.withValues(alpha: 0.4)
-                : Colors.transparent,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+    final primary = Theme.of(context).colorScheme.primary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Expanded(
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.lightImpact();
+          setState(() => _index = index);
+        },
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              icon,
-              size: 19,
-              color: isSelected ? AppColors.accent : AppColors.textMuted,
-            ),
-            if (isSelected) ...[
-              const SizedBox(width: 8),
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white,
-                  letterSpacing: -0.2,
-                ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? primary.withValues(alpha: isDark ? 0.2 : 0.12)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
               ),
-            ],
+              child: Icon(
+                icon,
+                size: 20,
+                color: isSelected
+                    ? primary
+                    : AppColors.textMutedOf(context),
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected
+                    ? primary
+                    : AppColors.textMutedOf(context),
+              ),
+            ),
           ],
         ),
       ),

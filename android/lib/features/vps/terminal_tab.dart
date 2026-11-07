@@ -34,13 +34,7 @@ class TerminalTabItem {
 }
 
 /// Advanced Termux / iTerm2-grade Multi-Tab SSH Terminal.
-/// Features:
-/// - Full Multi-Tab management: Add new tabs (+), switch tabs, rename tabs, close tabs
-/// - Independent persistent PTY shells per tab (backed by tmux sessions)
-/// - Tab switching preserves complete terminal state and scrollback via IndexedStack
-/// - Android soft keyboard shortcut fix (Enter, Backspace/Delete, Tab, Esc)
-/// - Pinch-to-zoom & manual font scaling
-/// - Termux-style sticky modifier keys (CTRL, ALT, SHIFT) & F1-F12 Accessory Bar
+/// Fully optimized to prevent UI thread lockups and handle Android keyboard events.
 class LiveTerminal extends ConsumerStatefulWidget {
   const LiveTerminal({super.key, required this.profile});
   final ServerProfile profile;
@@ -59,8 +53,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   bool _ctrlActive = false;
   bool _altActive = false;
   bool _shiftActive = false;
-  double _fontSize = 13.5;
-  double _baseFontSize = 13.5;
+  double _fontSize = 13.0;
+  double _baseFontSize = 13.0;
 
   TerminalTabItem? get _activeTab =>
       _tabs.isNotEmpty && _activeTabIndex < _tabs.length ? _tabs[_activeTabIndex] : null;
@@ -84,7 +78,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     late final TerminalTabItem tabItem;
 
     terminal = Terminal(
-      maxLines: 10000,
+      maxLines: 3000,
       onOutput: (data) {
         if (!mounted || tabItem.session == null) return;
         if (_ctrlActive && data.length == 1) {
@@ -141,10 +135,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
       tab.session = session;
       tab.outSub = session.stdout.listen((data) {
-        tab.terminal.write(utf8.decode(data, allowMalformed: true));
+        if (!mounted) return;
+        try {
+          tab.terminal.write(utf8.decode(data, allowMalformed: true));
+        } catch (_) {}
       });
       tab.errSub = session.stderr.listen((data) {
-        tab.terminal.write(utf8.decode(data, allowMalformed: true));
+        if (!mounted) return;
+        try {
+          tab.terminal.write(utf8.decode(data, allowMalformed: true));
+        } catch (_) {}
       });
 
       session.done.then((_) {
@@ -161,8 +161,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             port: widget.profile.port,
           );
 
-      // Auto-attach tmux persistent session or new window
+      // Auto-attach tmux persistent session or new window safely
       Future.delayed(const Duration(milliseconds: 350), () {
+        if (!mounted || tab.session == null) return;
         final tmuxCmd = _tabs.length == 1
             ? 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s remotevps; fi\n'
             : 'if command -v tmux >/dev/null 2>&1; then tmux new-window -t remotevps || bash; else bash; fi\n';
@@ -171,7 +172,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
       if (mounted) {
         setState(() => tab.booting = false);
-        tab.focusNode.requestFocus();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && tab.focusNode.canRequestFocus) {
+            tab.focusNode.requestFocus();
+          }
+        });
       }
     } catch (e) {
       if (!mounted) return;
@@ -195,7 +200,6 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     setState(() {
       _tabs.removeAt(index);
       if (_tabs.isEmpty) {
-        // Automatically create a new tab if last tab is closed
         _activeTabIndex = 0;
         _addNewTab(title: '1. main');
       } else {
@@ -206,16 +210,22 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     });
 
     if (_tabs.isNotEmpty) {
-      _tabs[_activeTabIndex].focusNode.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tabs[_activeTabIndex].focusNode.canRequestFocus) {
+          _tabs[_activeTabIndex].focusNode.requestFocus();
+        }
+      });
     }
   }
 
   void _selectTab(int index) {
     if (index == _activeTabIndex) return;
     setState(() => _activeTabIndex = index);
-    if (_activeTab != null) {
-      _activeTab!.focusNode.requestFocus();
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _activeTab != null && _activeTab!.focusNode.canRequestFocus) {
+        _activeTab!.focusNode.requestFocus();
+      }
+    });
   }
 
   void _renameTab(TerminalTabItem tab) {
@@ -223,8 +233,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Rename Tab', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        backgroundColor: AppColors.cardOf(context),
+        title: Text(
+          'Rename Tab',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: AppColors.textPrimaryOf(context),
+          ),
+        ),
         content: TextField(
           controller: controller,
           autofocus: true,
@@ -262,7 +279,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     } else {
       tab.session?.write(utf8.encode(data));
     }
-    tab.focusNode.requestFocus();
+    if (tab.focusNode.canRequestFocus) {
+      tab.focusNode.requestFocus();
+    }
   }
 
   void _sendCtrlToTab(TerminalTabItem tab, String ch) {
@@ -273,7 +292,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     } else {
       tab.session?.write(utf8.encode(ch));
     }
-    tab.focusNode.requestFocus();
+    if (tab.focusNode.canRequestFocus) {
+      tab.focusNode.requestFocus();
+    }
   }
 
   void _sendCtrl(String ch) {
@@ -290,8 +311,463 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (data?.text != null && data!.text!.isNotEmpty) {
       tab.session?.write(utf8.encode(data.text!));
-      tab.focusNode.requestFocus();
+      if (tab.focusNode.canRequestFocus) {
+        tab.focusNode.requestFocus();
+      }
     }
+  }
+
+  Future<void> _copyAllTerminalOutput() async {
+    final tab = _activeTab;
+    if (tab == null) return;
+    try {
+      final text = tab.terminal.buffer.getText();
+      if (text.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Terminal buffer is currently empty'),
+            duration: Duration(seconds: 1),
+          ),
+        );
+        return;
+      }
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) {
+        final lineCount = text.split('\n').length;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Copied $lineCount lines of terminal output to clipboard'),
+            backgroundColor: const Color(0xFF10B981),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Copy failed: $e'), backgroundColor: AppColors.danger),
+        );
+      }
+    }
+  }
+
+  void _showSearchDialog() {
+    final tab = _activeTab;
+    if (tab == null) return;
+
+    final searchController = TextEditingController();
+    List<String> matchResults = [];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceOf(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          void doSearch(String query) {
+            if (query.trim().isEmpty) {
+              setSheetState(() => matchResults = []);
+              return;
+            }
+            final fullText = tab.terminal.buffer.getText();
+            final lines = fullText.split('\n');
+            final matches = <String>[];
+            final q = query.toLowerCase();
+
+            for (int i = 0; i < lines.length; i++) {
+              final line = lines[i];
+              if (line.toLowerCase().contains(q)) {
+                matches.add('L${i + 1}: ${line.trim()}');
+              }
+            }
+            setSheetState(() => matchResults = matches);
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+              left: 16,
+              right: 16,
+              top: 16,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppColors.borderOf(context),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Icon(LucideIcons.search, size: 18, color: AppColors.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Search Terminal Scrollback',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimaryOf(context),
+                      ),
+                    ),
+                    const Spacer(),
+                    if (matchResults.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${matchResults.length} found',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: searchController,
+                  autofocus: true,
+                  onChanged: doSearch,
+                  style: TextStyle(color: AppColors.textPrimaryOf(context), fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Type keyword to filter scrollback buffer...',
+                    prefixIcon: const Icon(LucideIcons.search, size: 16),
+                    suffixIcon: IconButton(
+                      icon: const Icon(LucideIcons.x, size: 16),
+                      onPressed: () {
+                        searchController.clear();
+                        doSearch('');
+                      },
+                    ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: matchResults.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 24),
+                          child: Center(
+                            child: Text(
+                              searchController.text.isEmpty
+                                  ? 'Enter text to search terminal history'
+                                  : 'No matches found',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textSecondaryOf(context),
+                              ),
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: matchResults.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 1,
+                            color: AppColors.borderOf(context).withValues(alpha: 0.5),
+                          ),
+                          itemBuilder: (ctx, idx) {
+                            final match = matchResults[idx];
+                            return ListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              title: Text(
+                                match,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontFamily: 'monospace',
+                                  color: AppColors.textPrimaryOf(context),
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: IconButton(
+                                icon: const Icon(LucideIcons.copy, size: 14),
+                                tooltip: 'Copy Line',
+                                onPressed: () {
+                                  final cleanText = match.replaceFirst(RegExp(r'^L\d+:\s*'), '');
+                                  Clipboard.setData(ClipboardData(text: cleanText));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Line copied to clipboard'),
+                                      duration: Duration(seconds: 1),
+                                    ),
+                                  );
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _showSnippetsSheet() {
+    final tab = _activeTab;
+    if (tab == null) return;
+
+    final snippets = [
+      {
+        'category': 'System Health',
+        'icon': LucideIcons.activity,
+        'commands': [
+          {'title': 'System Uptime & Load', 'cmd': 'uptime'},
+          {'title': 'Memory Usage (Human-readable)', 'cmd': 'free -m -h'},
+          {'title': 'Disk Space Usage', 'cmd': 'df -h'},
+          {'title': 'Top 10 Memory Heavy Processes', 'cmd': 'ps aux --sort=-%mem | head -n 11'},
+          {'title': 'Top 10 CPU Heavy Processes', 'cmd': 'ps aux --sort=-%cpu | head -n 11'},
+          {'title': 'Kernel & OS Information', 'cmd': 'uname -a && cat /etc/os-release'},
+        ],
+      },
+      {
+        'category': 'Network & Ports',
+        'icon': LucideIcons.network,
+        'commands': [
+          {'title': 'Listening TCP/UDP Ports', 'cmd': 'ss -tulpn || netstat -tulpn'},
+          {'title': 'Network Interfaces & IPs', 'cmd': 'ip -br addr show'},
+          {'title': 'Ping Cloudflare (4 packets)', 'cmd': 'ping -c 4 1.1.1.1'},
+          {'title': 'Test Local HTTP Headers', 'cmd': 'curl -I -L http://127.0.0.1'},
+          {'title': 'Count Active TCP Connections', 'cmd': 'netstat -an | grep ESTABLISHED | wc -l'},
+        ],
+      },
+      {
+        'category': 'Docker Containers',
+        'icon': LucideIcons.boxes,
+        'commands': [
+          {'title': 'List All Containers', 'cmd': 'docker ps -a'},
+          {'title': 'Container Live Stats (1 pass)', 'cmd': 'docker stats --no-stream'},
+          {'title': 'List Docker Images', 'cmd': 'docker images'},
+          {'title': 'Docker Compose Services Status', 'cmd': 'docker compose ps'},
+          {'title': 'Docker Disk Footprint', 'cmd': 'docker system df'},
+        ],
+      },
+      {
+        'category': 'PM2 & Web Services',
+        'icon': LucideIcons.cpu,
+        'commands': [
+          {'title': 'PM2 Process Status', 'cmd': 'pm2 status'},
+          {'title': 'PM2 Recent Logs', 'cmd': 'pm2 logs --lines 50 --nostream'},
+          {'title': 'Restart All PM2 Apps', 'cmd': 'pm2 restart all'},
+          {'title': 'Test Nginx Syntax', 'cmd': 'nginx -t'},
+          {'title': 'Reload Nginx Daemon', 'cmd': 'systemctl reload nginx'},
+          {'title': 'Nginx Service Status', 'cmd': 'systemctl status nginx --no-pager'},
+        ],
+      },
+      {
+        'category': 'Logs & Diagnostics',
+        'icon': LucideIcons.fileText,
+        'commands': [
+          {'title': 'Recent Critical Systemd Errors', 'cmd': 'journalctl -p 3 -xb -n 40 --no-pager'},
+          {'title': 'Failed Systemd Services', 'cmd': 'systemctl --failed'},
+          {'title': 'Recent Auth / SSH Logins', 'cmd': 'journalctl -u ssh -n 30 --no-pager || tail -n 30 /var/log/auth.log'},
+          {'title': 'Kernel Ring Buffer Messages', 'cmd': 'dmesg -T | tail -n 30'},
+        ],
+      },
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceOf(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.65,
+        minChildSize: 0.4,
+        maxChildSize: 0.9,
+        expand: false,
+        builder: (ctx, scrollController) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.borderOf(context),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Icon(LucideIcons.terminal, size: 18, color: AppColors.primary),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Sysadmin Command Snippets',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimaryOf(context),
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(LucideIcons.x, size: 18),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Tap "Run" to execute immediately or "Type" to insert into terminal',
+                style: TextStyle(fontSize: 11.5, color: AppColors.textSecondaryOf(context)),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView.builder(
+                  controller: scrollController,
+                  itemCount: snippets.length,
+                  itemBuilder: (ctx, catIdx) {
+                    final category = snippets[catIdx];
+                    final catName = category['category'] as String;
+                    final catIcon = category['icon'] as IconData;
+                    final commands = category['commands'] as List<Map<String, String>>;
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(catIcon, size: 14, color: AppColors.primary),
+                              const SizedBox(width: 6),
+                              Text(
+                                catName.toUpperCase(),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.8,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ...commands.map((cmdItem) {
+                            final title = cmdItem['title']!;
+                            final cmd = cmdItem['cmd']!;
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppColors.cardOf(context),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: AppColors.borderOf(context), width: 0.8),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          title,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.textPrimaryOf(context),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          cmd,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontFamily: 'monospace',
+                                            color: AppColors.textSecondaryOf(context),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  // Insert only button
+                                  OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                                      minimumSize: const Size(40, 30),
+                                    ),
+                                    onPressed: () {
+                                      Navigator.pop(ctx);
+                                      tab.session?.write(utf8.encode(cmd));
+                                      if (tab.focusNode.canRequestFocus) {
+                                        tab.focusNode.requestFocus();
+                                      }
+                                    },
+                                    child: const Text('Type', style: TextStyle(fontSize: 11)),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  // Run (Execute) button
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                      minimumSize: const Size(46, 30),
+                                      backgroundColor: AppColors.primary,
+                                    ),
+                                    onPressed: () {
+                                      Navigator.pop(ctx);
+                                      tab.session?.write(utf8.encode('$cmd\n'));
+                                      if (tab.focusNode.canRequestFocus) {
+                                        tab.focusNode.requestFocus();
+                                      }
+                                    },
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(LucideIcons.play, size: 10),
+                                        SizedBox(width: 4),
+                                        Text('Run', style: TextStyle(fontSize: 11)),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _sendFunctionKey(int fNum) {
@@ -320,7 +796,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     if (tab == null) return;
     if (tab.focusNode.hasFocus) {
       tab.focusNode.unfocus();
-    } else {
+    } else if (tab.focusNode.canRequestFocus) {
       tab.focusNode.requestFocus();
     }
   }
@@ -342,21 +818,23 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   Widget build(BuildContext context) {
     super.build(context);
 
+    final bg = AppColors.bgOf(context);
+    final surface = AppColors.surfaceOf(context);
+    final border = AppColors.borderOf(context);
+
     return Column(
       children: [
         // ── 1. Top Multi-Tab Bar & Utility Controls ──
         Container(
-          color: const Color(0xFF070B14),
+          color: surface,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               // Tab Strip
               Container(
                 height: 40,
-                decoration: const BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(color: Color(0xFF1E293B), width: 1),
-                  ),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: border, width: 1)),
                 ),
                 child: Row(
                   children: [
@@ -390,23 +868,23 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                 child: Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                       decoration: BoxDecoration(
-                        color: AppColors.primary.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.4), width: 1),
+                        color: AppColors.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.3), width: 1),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.circle, size: 7, color: Color(0xFF34D399)),
+                          const Icon(Icons.circle, size: 6, color: Color(0xFF10B981)),
                           const SizedBox(width: 4),
                           Text(
                             'TAB ${_activeTabIndex + 1}/${_tabs.length}',
                             style: const TextStyle(
-                              fontSize: 9.5,
+                              fontSize: 10,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF34D399),
+                              color: Color(0xFF10B981),
                               letterSpacing: 0.5,
                             ),
                           ),
@@ -418,7 +896,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      icon: const Icon(LucideIcons.zoomOut, size: 15, color: AppColors.textSecondary),
+                      icon: Icon(LucideIcons.zoomOut, size: 15, color: AppColors.textSecondaryOf(context)),
                       tooltip: 'Decrease font',
                       onPressed: () {
                         if (_fontSize > 9) {
@@ -428,13 +906,17 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                     ),
                     Text(
                       '${_fontSize.toStringAsFixed(1)} pt',
-                      style: const TextStyle(fontSize: 10, color: AppColors.textSecondary, fontFamily: 'monospace'),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: AppColors.textSecondaryOf(context),
+                        fontFamily: 'monospace',
+                      ),
                     ),
                     // Font zoom in
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      icon: const Icon(LucideIcons.zoomIn, size: 15, color: AppColors.textSecondary),
+                      icon: Icon(LucideIcons.zoomIn, size: 15, color: AppColors.textSecondaryOf(context)),
                       tooltip: 'Increase font',
                       onPressed: () {
                         if (_fontSize < 24) {
@@ -443,11 +925,35 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                       },
                     ),
                     const SizedBox(width: 4),
+                    // Search scrollback
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      icon: Icon(LucideIcons.search, size: 15, color: AppColors.textSecondaryOf(context)),
+                      tooltip: 'Search scrollback',
+                      onPressed: _showSearchDialog,
+                    ),
+                    // Sysadmin Snippets
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(LucideIcons.code, size: 15, color: AppColors.primary),
+                      tooltip: 'Sysadmin Snippets',
+                      onPressed: _showSnippetsSheet,
+                    ),
+                    // Copy All Terminal Output
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      icon: Icon(LucideIcons.copy, size: 15, color: AppColors.textSecondaryOf(context)),
+                      tooltip: 'Copy all scrollback',
+                      onPressed: _copyAllTerminalOutput,
+                    ),
                     // Clear screen
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      icon: const Icon(LucideIcons.trash2, size: 15, color: AppColors.textSecondary),
+                      icon: Icon(LucideIcons.trash2, size: 15, color: AppColors.textSecondaryOf(context)),
                       tooltip: 'Clear terminal',
                       onPressed: () => _sendCtrl('l'),
                     ),
@@ -455,7 +961,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      icon: const Icon(LucideIcons.clipboardPaste, size: 15, color: AppColors.textSecondary),
+                      icon: Icon(LucideIcons.clipboardPaste, size: 15, color: AppColors.textSecondaryOf(context)),
                       tooltip: 'Paste',
                       onPressed: _pasteFromClipboard,
                     ),
@@ -463,7 +969,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      icon: const Icon(LucideIcons.refreshCw, size: 15, color: AppColors.textSecondary),
+                      icon: Icon(LucideIcons.refreshCw, size: 15, color: AppColors.textSecondaryOf(context)),
                       tooltip: 'Reconnect active tab',
                       onPressed: () {
                         if (_activeTab != null) {
@@ -480,12 +986,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
         // ── 2. Terminal Views (IndexedStack keeps all background sessions alive) ──
         Expanded(
-          child: _tabs.isEmpty
-              ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-              : IndexedStack(
-                  index: _activeTabIndex,
-                  children: _tabs.map((tab) => _buildTabView(tab)).toList(),
-                ),
+          child: Container(
+            color: bg,
+            child: _tabs.isEmpty
+                ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+                : IndexedStack(
+                    index: _activeTabIndex,
+                    children: _tabs.map((tab) => _buildTabView(tab)).toList(),
+                  ),
+          ),
         ),
 
         // ── 3. Docked Accessory Keyboard Bar ──
@@ -508,6 +1017,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   }
 
   Widget _buildTabChip(TerminalTabItem tab, int index, bool isActive) {
+    final border = AppColors.borderOf(context);
+    final card = AppColors.cardOf(context);
+    final elevated = AppColors.cardElevatedOf(context);
+
     return GestureDetector(
       onTap: () => _selectTab(index),
       onLongPress: () => _renameTab(tab),
@@ -516,10 +1029,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         margin: const EdgeInsets.only(right: 6),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
-          color: isActive ? const Color(0xFF1E293B) : const Color(0xFF0F172A),
+          color: isActive ? elevated : card,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: isActive ? AppColors.primary : const Color(0xFF1E293B),
+            color: isActive ? AppColors.primary : border,
             width: isActive ? 1.2 : 0.8,
           ),
         ),
@@ -537,7 +1050,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                color: isActive ? Colors.white : AppColors.textSecondary,
+                color: isActive ? AppColors.textPrimaryOf(context) : AppColors.textSecondaryOf(context),
                 fontFamily: 'monospace',
               ),
             ),
@@ -547,11 +1060,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                 onTap: () => _closeTab(index),
                 child: Container(
                   padding: const EdgeInsets.all(2),
-                  decoration: BoxDecoration(
-                    color: Colors.transparent,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Icon(LucideIcons.x, size: 12, color: AppColors.textSecondary),
+                  child: Icon(LucideIcons.x, size: 12, color: AppColors.textSecondaryOf(context)),
                 ),
               ),
             ],
@@ -563,13 +1072,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   Widget _buildTabView(TerminalTabItem tab) {
     if (tab.booting) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(color: AppColors.primary),
-            SizedBox(height: 14),
-            Text('Connecting to persistent shell…', style: TextStyle(color: AppColors.textSecondary)),
+            const CircularProgressIndicator(color: AppColors.primary),
+            const SizedBox(height: 14),
+            Text(
+              'Connecting to persistent shell…',
+              style: TextStyle(color: AppColors.textSecondaryOf(context), fontSize: 13),
+            ),
           ],
         ),
       );
@@ -587,7 +1099,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
               Text(
                 tab.error!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                style: TextStyle(color: AppColors.textSecondaryOf(context), fontSize: 13),
               ),
               const SizedBox(height: 20),
               FilledButton.icon(
@@ -601,7 +1113,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       );
     }
 
-    // Wrap TerminalView with Focus widget that traps Android Keyboard Shortcuts (Enter, Backspace, Tab, Esc)
+    // Direct TerminalView with built-in onKeyEvent (No duplicate Focus wrapper, eliminating focus loops/hangs!)
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return GestureDetector(
       onScaleStart: (_) => _baseFontSize = _fontSize,
       onScaleUpdate: (details) {
@@ -612,8 +1126,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           }
         }
       },
-      child: Focus(
+      child: TerminalView(
+        tab.terminal,
+        controller: tab.controller,
+        autofocus: false,
         focusNode: tab.focusNode,
+        onTapUp: (details, cell) {
+          if (tab.focusNode.canRequestFocus) {
+            tab.focusNode.requestFocus();
+          }
+        },
         onKeyEvent: (node, event) {
           if (event is KeyDownEvent) {
             if (event.logicalKey == LogicalKeyboardKey.enter ||
@@ -645,52 +1167,72 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           }
           return KeyEventResult.ignored;
         },
-        child: TerminalView(
-          tab.terminal,
-          controller: tab.controller,
-          autofocus: false,
-          focusNode: tab.focusNode,
-          onTapUp: (details, cell) => tab.focusNode.requestFocus(),
-          deleteDetection: true,
-          backgroundOpacity: 1,
-          theme: _remoteVpsTerminalTheme,
-          textStyle: TerminalStyle(
-            fontSize: _fontSize,
-            fontFamily: 'monospace',
-            height: 1.35,
-          ),
-          padding: const EdgeInsets.all(10),
-          hardwareKeyboardOnly: false,
-          keyboardType: TextInputType.text,
+        deleteDetection: true,
+        backgroundOpacity: 1,
+        theme: isDark ? _remoteVpsTerminalDarkTheme : _remoteVpsTerminalLightTheme,
+        textStyle: TerminalStyle(
+          fontSize: _fontSize,
+          fontFamily: 'monospace',
+          height: 1.35,
         ),
+        padding: const EdgeInsets.all(10),
+        hardwareKeyboardOnly: false,
+        keyboardType: TextInputType.text,
       ),
     );
   }
 }
 
-// Custom dark theme tuned for RemoteVPS
-const _remoteVpsTerminalTheme = TerminalTheme(
-  cursor: Color(0xFF22D3EE),
-  selection: Color(0xFF6366F1),
-  foreground: Color(0xFFE6EBF5),
-  background: Color(0xFF0A0E1A),
-  black: Color(0xFF0A0E1A),
+// Pro Dark Terminal Theme
+const _remoteVpsTerminalDarkTheme = TerminalTheme(
+  cursor: Color(0xFF38BDF8),
+  selection: Color(0xFF2563EB),
+  foreground: Color(0xFFF1F5F9),
+  background: Color(0xFF090D16),
+  black: Color(0xFF090D16),
   red: Color(0xFFF87171),
   green: Color(0xFF34D399),
   yellow: Color(0xFFFBBF24),
-  blue: Color(0xFF6366F1),
+  blue: Color(0xFF60A5FA),
   magenta: Color(0xFFC084FC),
-  cyan: Color(0xFF22D3EE),
-  white: Color(0xFFE6EBF5),
-  brightBlack: Color(0xFF6B7280),
+  cyan: Color(0xFF38BDF8),
+  white: Color(0xFFF1F5F9),
+  brightBlack: Color(0xFF64748B),
   brightRed: Color(0xFFEF4444),
   brightGreen: Color(0xFF10B981),
   brightYellow: Color(0xFFFCD34D),
-  brightBlue: Color(0xFF818CF8),
+  brightBlue: Color(0xFF93C5FD),
   brightMagenta: Color(0xFFE879F9),
-  brightCyan: Color(0xFF67E8F9),
-  brightWhite: Color(0xFFF9FAFB),
-  searchHitBackground: Color(0xFF6366F1),
-  searchHitBackgroundCurrent: Color(0xFF22D3EE),
-  searchHitForeground: Color(0xFFF9FAFB),
+  brightCyan: Color(0xFF7DD3FC),
+  brightWhite: Color(0xFFFFFFFF),
+  searchHitBackground: Color(0xFF3B82F6),
+  searchHitBackgroundCurrent: Color(0xFF0EA5E9),
+  searchHitForeground: Color(0xFFFFFFFF),
+);
+
+// Pro Light Terminal Theme
+const _remoteVpsTerminalLightTheme = TerminalTheme(
+  cursor: Color(0xFF2563EB),
+  selection: Color(0xFFBFDBFE),
+  foreground: Color(0xFF0F172A),
+  background: Color(0xFFF8FAFC),
+  black: Color(0xFF0F172A),
+  red: Color(0xFFDC2626),
+  green: Color(0xFF059669),
+  yellow: Color(0xFFD97706),
+  blue: Color(0xFF2563EB),
+  magenta: Color(0xFF9333EA),
+  cyan: Color(0xFF0284C7),
+  white: Color(0xFFF8FAFC),
+  brightBlack: Color(0xFF475569),
+  brightRed: Color(0xFFB91C1C),
+  brightGreen: Color(0xFF047857),
+  brightYellow: Color(0xFFB45309),
+  brightBlue: Color(0xFF1D4ED8),
+  brightMagenta: Color(0xFF7E22CE),
+  brightCyan: Color(0xFF0369A1),
+  brightWhite: Color(0xFFFFFFFF),
+  searchHitBackground: Color(0xFFBFDBFE),
+  searchHitBackgroundCurrent: Color(0xFF2563EB),
+  searchHitForeground: Color(0xFFFFFFFF),
 );
