@@ -1,0 +1,26 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class CredentialVault {
+  final _storage = const FlutterSecureStorage();
+
+  Future<void> setPassword(String serverId, String password) =>
+      _storage.write(key: 'srv_${serverId}_pw', value: password);
+  Future<String?> getPassword(String serverId) =>
+      _storage.read(key: 'srv_${serverId}_pw');
+
+  Future<void> setPrivateKey(String serverId, String pem) =>
+      _storage.write(key: 'srv_${serverId}_key', value: pem);
+  Future<String?> getPrivateKey(String serverId) =>
+      _storage.read(key: 'srv_${serverId}_key');
+
+  Future<void> setPassphrase(String serverId, String passphrase) =>
+      _storage.write(key: 'srv_${serverId}_pass', value: passphrase);
+  Future<String?> getPassphrase(String serverId) =>
+      _storage.read(key: 'srv_${serverId}_pass');
+
+  Future<void> deleteAll(String serverId) async {
+    await _storage.delete(key: 'srv_${serverId}_pw');
+    await _storage.delete(key: 'srv_${serverId}_key');
+    await _storage.delete(key: 'srv_${serverId}_pass');
+  }
+}

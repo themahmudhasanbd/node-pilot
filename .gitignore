@@ -1,0 +1,39 @@
+# Backup & binaries
+backup/
+*.apk
+*.aab
+*.tar.gz
+*.zip
+*.bin
+
+# Flutter & Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+build/
+android/build/
+android/.dart_tool/
+android/.flutter-plugins
+android/.flutter-plugins-dependencies
+android/.pub-cache/
+android/.pub/
+android/.metadata
+
+# Android Studio & Gradle
+.gradle/
+android/android/.gradle/
+android/android/app/build/
+android/android/local.properties
+local.properties
+
+# Temporary & cache
+test-temp/
+*.log
+.DS_Store
+
+# IDE
+.idea/
+*.iml
+.vscode/
