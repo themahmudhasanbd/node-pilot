@@ -12,13 +12,12 @@ import '../common/accessory_keyboard_bar.dart';
 import 'vnc_viewer_canvas.dart';
 
 /// Advanced RVNC / bVNC-grade Cloud Desktop Viewer with:
-/// - Direct Touchscreen Mode & Virtual Trackpad Mouse Pointer gestures
-/// - On-Screen Touch / Mouse / Pan Mode Switcher
+/// - Single Moveable / Draggable Floating Control Capsule (never clutters screen)
+/// - High-speed zero-freeze canvas with Direct Touch & Virtual Trackpad Mouse gestures
 /// - Auto-Keyboard popup on window/canvas tap + Android Backspace & Enter support
-/// - Full F1-F12 Function & Shortcut Accessory Bar (docked above soft keyboard)
+/// - Collapsible F1-F12 Function & Shortcut Accessory Bar (docked above soft keyboard)
 /// - Comprehensive VNC Display Controls: Device Fit, Stretch, 1:1 Pixel, Custom Zoom
 /// - Remote X11 Resolution Switcher (720p, 1080p, XGA)
-/// - Floating Quick Mouse Action Bar (Left, Right, 2x, Scroll Up/Down)
 class VncDesktopTab extends ConsumerStatefulWidget {
   const VncDesktopTab({
     super.key,
@@ -45,16 +44,18 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
   String? _error;
   bool _needsPassword = false;
 
+  // Moveable Floating Control State
+  Offset _floatingPos = const Offset(16, 24);
+  bool _controlsExpanded = false;
+
   // Display & Interaction Settings
-  VncInteractionMode _interactionMode = VncInteractionMode.trackpad;
+  VncInteractionMode _interactionMode = VncInteractionMode.touch;
   VncDisplayFit _displayFit = VncDisplayFit.fitDevice;
   double _customScale = 1.0;
   double _mouseSensitivity = 1.4;
-  final bool _showToolbar = true;
-  bool _showMouseBar = true;
 
   // Keyboard & Input Settings
-  bool _autoKeyboardOnTap = true;
+  bool _showAccessoryBar = false;
   bool _showFnRow = false;
   bool _ctrlActive = false;
   bool _altActive = false;
@@ -291,8 +292,10 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
   void _toggleSoftKeyboard() {
     if (_hiddenInputFocusNode.hasFocus) {
       _hiddenInputFocusNode.unfocus();
+      setState(() => _showAccessoryBar = false);
     } else {
       _hiddenInputFocusNode.requestFocus();
+      setState(() => _showAccessoryBar = true);
     }
   }
 
@@ -530,48 +533,6 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                         const SizedBox(width: 8),
                         _QuickResBtn(label: '1920x1080', onTap: () => _changeRemoteResolution('1920x1080')),
                       ],
-                    ),
-
-                    const Divider(height: 24, color: Color(0xFF1E293B)),
-
-                    // ── Keyboard & Input ──
-                    const Text(
-                      'KEYBOARD & INPUT DETECTION',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textSecondary,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      secondary: const Icon(LucideIcons.keyboard, color: Color(0xFF38BDF8)),
-                      title: const Text('Auto-Open Keyboard on Tap', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                      subtitle: const Text(
-                        'Tapping window inputs automatically opens Android keyboard',
-                        style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      ),
-                      value: _autoKeyboardOnTap,
-                      onChanged: (val) {
-                        setSheetState(() => _autoKeyboardOnTap = val);
-                        setState(() => _autoKeyboardOnTap = val);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      secondary: const Icon(LucideIcons.mousePointer, color: Color(0xFFA78BFA)),
-                      title: const Text('Show Quick Mouse Action Bar', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                      subtitle: const Text(
-                        'Floating pill for Left, Right, Double-Click & Scroll',
-                        style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      ),
-                      value: _showMouseBar,
-                      onChanged: (val) {
-                        setSheetState(() => _showMouseBar = val);
-                        setState(() => _showMouseBar = val);
-                      },
                     ),
 
                     const Divider(height: 24, color: Color(0xFF1E293B)),
@@ -873,9 +834,9 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
             children: [
               const Icon(LucideIcons.alertTriangle, size: 42, color: AppColors.danger),
               const SizedBox(height: 16),
-              Text(
+              const Text(
                 'VNC Connection Failed',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 8),
               Text(
@@ -910,42 +871,34 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
 
     return Stack(
       children: [
-        // 1. The Interactive VNC Canvas Surface (Direct Touch + Trackpad + Gestures)
+        // 1. The Interactive VNC Canvas Surface (Zero-freeze, direct touch + virtual trackpad)
         Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTap: () {
-              if (_autoKeyboardOnTap) {
-                _hiddenInputFocusNode.requestFocus();
-              }
-            },
-            child: Container(
-              color: const Color(0xFF030712),
-              child: VncViewerCanvas(
-                key: _canvasKey,
-                hostName: '127.0.0.1',
-                port: localPort,
-                password: _vncPassword,
-                interactionMode: _interactionMode,
-                displayFit: _displayFit,
-                customScale: _customScale,
-                mouseSensitivity: _mouseSensitivity,
-                onError: (err) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('VNC error: $err (wrong password?)'),
-                        backgroundColor: AppColors.danger,
-                        action: SnackBarAction(
-                          label: 'Change Pass',
-                          textColor: Colors.white,
-                          onPressed: () => setState(() => _needsPassword = true),
-                        ),
+          child: Container(
+            color: const Color(0xFF030712),
+            child: VncViewerCanvas(
+              key: _canvasKey,
+              hostName: '127.0.0.1',
+              port: localPort,
+              password: _vncPassword,
+              interactionMode: _interactionMode,
+              displayFit: _displayFit,
+              customScale: _customScale,
+              mouseSensitivity: _mouseSensitivity,
+              onError: (err) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('VNC error: $err (wrong password?)'),
+                      backgroundColor: AppColors.danger,
+                      action: SnackBarAction(
+                        label: 'Change Pass',
+                        textColor: Colors.white,
+                        onPressed: () => setState(() => _needsPassword = true),
                       ),
-                    );
-                  }
-                },
-              ),
+                    ),
+                  );
+                }
+              },
             ),
           ),
         ),
@@ -1009,231 +962,284 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
           ),
         ),
 
-        // 3. Floating Mode Selector Pill (Touch vs Trackpad vs Pan/Zoom)
+        // 3. SINGLE MOVEABLE / DRAGGABLE FLOATING CONTROL CAPSULE
         Positioned(
-          left: 12,
-          top: 12,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0F172A).withValues(alpha: 0.94),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.border, width: 0.8),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.5),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
+          left: _floatingPos.dx,
+          top: _floatingPos.dy,
+          child: GestureDetector(
+            onPanUpdate: (details) {
+              setState(() {
+                _floatingPos += details.delta;
+              });
+            },
+            child: Material(
+              color: Colors.transparent,
+              elevation: 8,
+              borderRadius: BorderRadius.circular(16),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.5), width: 1.2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.6),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _ModePillBtn(
-                  label: 'Touch',
-                  icon: LucideIcons.hand,
-                  active: _interactionMode == VncInteractionMode.touch,
-                  onTap: () => setState(() => _interactionMode = VncInteractionMode.touch),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Header Bar (Move Handle & Collapse/Expand Toggle)
+                    InkWell(
+                      onTap: () => setState(() => _controlsExpanded = !_controlsExpanded),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(LucideIcons.gripHorizontal, size: 14, color: AppColors.textSecondary),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.primary.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _interactionMode == VncInteractionMode.touch
+                                      ? LucideIcons.hand
+                                      : _interactionMode == VncInteractionMode.trackpad
+                                          ? LucideIcons.mousePointer
+                                          : LucideIcons.zoomIn,
+                                  size: 12,
+                                  color: AppColors.primary,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _interactionMode == VncInteractionMode.touch
+                                      ? 'Touch'
+                                      : _interactionMode == VncInteractionMode.trackpad
+                                          ? 'Mouse'
+                                          : 'Pan',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Icon(
+                            _controlsExpanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                            size: 14,
+                            color: AppColors.textSecondary,
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // Expanded Controls Panel
+                    if (_controlsExpanded) ...[
+                      const SizedBox(height: 8),
+                      // 1. Mode Switcher
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _MiniBtn(
+                            label: 'Touch',
+                            icon: LucideIcons.hand,
+                            active: _interactionMode == VncInteractionMode.touch,
+                            onTap: () => setState(() => _interactionMode = VncInteractionMode.touch),
+                          ),
+                          _MiniBtn(
+                            label: 'Mouse',
+                            icon: LucideIcons.mousePointer,
+                            active: _interactionMode == VncInteractionMode.trackpad,
+                            onTap: () => setState(() => _interactionMode = VncInteractionMode.trackpad),
+                          ),
+                          _MiniBtn(
+                            label: 'Pan',
+                            icon: LucideIcons.zoomIn,
+                            active: _interactionMode == VncInteractionMode.panZoom,
+                            onTap: () => setState(() => _interactionMode = VncInteractionMode.panZoom),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+
+                      // 2. Mouse Clicks & Wheel
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _MiniBtn(
+                            label: 'Left',
+                            onTap: () => _canvasKey.currentState?.sendClick(),
+                          ),
+                          _MiniBtn(
+                            label: 'Right',
+                            highlight: true,
+                            onTap: () => _canvasKey.currentState?.sendClick(rightClick: true),
+                          ),
+                          _MiniBtn(
+                            label: '2x',
+                            onTap: () => _canvasKey.currentState?.sendClick(doubleClick: true),
+                          ),
+                          _MiniBtn(
+                            label: '▲',
+                            onTap: () => _canvasKey.currentState?.sendScroll(up: true),
+                          ),
+                          _MiniBtn(
+                            label: '▼',
+                            onTap: () => _canvasKey.currentState?.sendScroll(up: false),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+
+                      // 3. Quick Tools Row
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _MiniIconBtn(
+                            icon: LucideIcons.keyboard,
+                            tooltip: 'Keyboard',
+                            onTap: _toggleSoftKeyboard,
+                          ),
+                          _MiniIconBtn(
+                            icon: _showAccessoryBar ? LucideIcons.panelBottomClose : LucideIcons.panelBottomOpen,
+                            tooltip: 'Fn Bar',
+                            onTap: () => setState(() => _showAccessoryBar = !_showAccessoryBar),
+                          ),
+                          _MiniIconBtn(
+                            icon: LucideIcons.expand,
+                            tooltip: 'Cycle Fit',
+                            onTap: () {
+                              setState(() {
+                                if (_displayFit == VncDisplayFit.fitDevice) {
+                                  _displayFit = VncDisplayFit.stretch;
+                                } else if (_displayFit == VncDisplayFit.stretch) {
+                                  _displayFit = VncDisplayFit.oneToOne;
+                                } else {
+                                  _displayFit = VncDisplayFit.fitDevice;
+                                }
+                              });
+                            },
+                          ),
+                          _MiniIconBtn(
+                            icon: LucideIcons.clipboardPaste,
+                            tooltip: 'Paste',
+                            onTap: _pasteClipboard,
+                          ),
+                          _MiniIconBtn(
+                            icon: LucideIcons.settings2,
+                            tooltip: 'Settings',
+                            onTap: _showVncSettingsSheet,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
-                _ModePillBtn(
-                  label: 'Mouse',
-                  icon: LucideIcons.mousePointer,
-                  active: _interactionMode == VncInteractionMode.trackpad,
-                  onTap: () => setState(() => _interactionMode = VncInteractionMode.trackpad),
-                ),
-                _ModePillBtn(
-                  label: 'Pan',
-                  icon: LucideIcons.zoomIn,
-                  active: _interactionMode == VncInteractionMode.panZoom,
-                  onTap: () => setState(() => _interactionMode = VncInteractionMode.panZoom),
-                ),
-              ],
+              ),
             ),
           ),
         ),
 
-        // 4. Floating Quick Mouse Action Bar (Left, Right, 2x, Scroll Up/Down)
-        if (_showMouseBar)
+        // 4. Optional Collapsible Docked Accessory Keyboard Bar
+        if (_showAccessoryBar)
           Positioned(
-            left: 12,
-            top: 56,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A).withValues(alpha: 0.94),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.border, width: 0.8),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.4),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _MousePillBtn(
-                    label: 'Left',
-                    onTap: () => _canvasKey.currentState?.sendClick(),
-                  ),
-                  _MousePillBtn(
-                    label: 'Right',
-                    highlight: true,
-                    onTap: () => _canvasKey.currentState?.sendClick(rightClick: true),
-                  ),
-                  _MousePillBtn(
-                    label: '2x',
-                    onTap: () => _canvasKey.currentState?.sendClick(doubleClick: true),
-                  ),
-                  _MousePillBtn(
-                    label: '▲',
-                    onTap: () => _canvasKey.currentState?.sendScroll(up: true),
-                  ),
-                  _MousePillBtn(
-                    label: '▼',
-                    onTap: () => _canvasKey.currentState?.sendScroll(up: false),
-                  ),
-                ],
-              ),
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: AccessoryKeyboardBar(
+              ctrlActive: _ctrlActive,
+              altActive: _altActive,
+              shiftActive: _shiftActive,
+              showFnRow: _showFnRow,
+              onToggleCtrl: () => setState(() => _ctrlActive = !_ctrlActive),
+              onToggleAlt: () => setState(() => _altActive = !_altActive),
+              onToggleShift: () => setState(() => _shiftActive = !_shiftActive),
+              onToggleFnRow: () => setState(() => _showFnRow = !_showFnRow),
+              onSendText: (txt) => _sendSpecialKey(txt),
+              onSendSpecial: (spec) => _sendSpecialKey(spec),
+              onSendCtrl: (ch) => _sendCtrlCombo(ch),
+              onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
+              onPaste: _pasteClipboard,
+              onToggleKeyboard: _toggleSoftKeyboard,
             ),
           ),
-
-        // 5. RVNC / bVNC-style Top Floating Control Toolbar
-        if (_showToolbar)
-          Positioned(
-            top: 12,
-            right: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A).withValues(alpha: 0.94),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border, width: 1),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.5),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Keyboard Toggle
-                  _ToolbarIconBtn(
-                    icon: LucideIcons.keyboard,
-                    tooltip: 'Toggle Soft Keyboard',
-                    onTap: _toggleSoftKeyboard,
-                  ),
-                  // Display Fit Quick Cycle
-                  _ToolbarIconBtn(
-                    icon: _displayFit == VncDisplayFit.fitDevice
-                        ? LucideIcons.expand
-                        : _displayFit == VncDisplayFit.stretch
-                            ? LucideIcons.scaling
-                            : LucideIcons.shrink,
-                    tooltip: 'Cycle Display Fit',
-                    onTap: () {
-                      setState(() {
-                        if (_displayFit == VncDisplayFit.fitDevice) {
-                          _displayFit = VncDisplayFit.stretch;
-                        } else if (_displayFit == VncDisplayFit.stretch) {
-                          _displayFit = VncDisplayFit.oneToOne;
-                        } else {
-                          _displayFit = VncDisplayFit.fitDevice;
-                        }
-                      });
-                    },
-                  ),
-                  // Paste text from Android Clipboard
-                  _ToolbarIconBtn(
-                    icon: LucideIcons.clipboardPaste,
-                    tooltip: 'Paste Text to Remote Desktop',
-                    onTap: _pasteClipboard,
-                  ),
-                  // Reconnect
-                  _ToolbarIconBtn(
-                    icon: LucideIcons.refreshCw,
-                    tooltip: 'Reconnect RFB Tunnel',
-                    onTap: _startTunnel,
-                  ),
-                  // Settings Sheet
-                  _ToolbarIconBtn(
-                    icon: LucideIcons.settings2,
-                    tooltip: 'VNC Settings',
-                    onTap: _showVncSettingsSheet,
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-        // 6. Docked Accessory Keyboard Bar with Fn row & Shortcuts
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: AccessoryKeyboardBar(
-            ctrlActive: _ctrlActive,
-            altActive: _altActive,
-            shiftActive: _shiftActive,
-            showFnRow: _showFnRow,
-            onToggleCtrl: () => setState(() => _ctrlActive = !_ctrlActive),
-            onToggleAlt: () => setState(() => _altActive = !_altActive),
-            onToggleShift: () => setState(() => _shiftActive = !_shiftActive),
-            onToggleFnRow: () => setState(() => _showFnRow = !_showFnRow),
-            onSendText: (txt) => _sendSpecialKey(txt),
-            onSendSpecial: (spec) => _sendSpecialKey(spec),
-            onSendCtrl: (ch) => _sendCtrlCombo(ch),
-            onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
-            onPaste: _pasteClipboard,
-            onToggleKeyboard: _toggleSoftKeyboard,
-          ),
-        ),
       ],
     );
   }
 }
 
-class _ModePillBtn extends StatelessWidget {
-  const _ModePillBtn({
+class _MiniBtn extends StatelessWidget {
+  const _MiniBtn({
     required this.label,
-    required this.icon,
-    required this.active,
+    this.icon,
+    this.active = false,
+    this.highlight = false,
     required this.onTap,
   });
 
   final String label;
-  final IconData icon;
+  final IconData? icon;
   final bool active;
+  final bool highlight;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return InkWell(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
         decoration: BoxDecoration(
-          color: active ? AppColors.primary : Colors.transparent,
+          color: active
+              ? AppColors.primary
+              : highlight
+                  ? const Color(0xFF6366F1).withValues(alpha: 0.25)
+                  : const Color(0xFF1E293B),
           borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: active
+                ? AppColors.primary
+                : highlight
+                    ? const Color(0xFF818CF8)
+                    : const Color(0xFF334155),
+            width: 0.8,
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 12, color: active ? Colors.white : AppColors.textSecondary),
-            const SizedBox(width: 4),
+            if (icon != null) ...[
+              Icon(icon, size: 11, color: active ? Colors.white : AppColors.textSecondary),
+              const SizedBox(width: 3),
+            ],
             Text(
               label,
               style: TextStyle(
-                fontSize: 11,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? Colors.white : AppColors.textSecondary,
+                fontSize: 10.5,
+                fontWeight: active || highlight ? FontWeight.w700 : FontWeight.w500,
+                color: active
+                    ? Colors.white
+                    : highlight
+                        ? const Color(0xFF818CF8)
+                        : AppColors.textPrimary,
+                fontFamily: 'monospace',
               ),
             ),
           ],
@@ -1243,49 +1249,8 @@ class _ModePillBtn extends StatelessWidget {
   }
 }
 
-class _MousePillBtn extends StatelessWidget {
-  const _MousePillBtn({
-    required this.label,
-    required this.onTap,
-    this.highlight = false,
-  });
-
-  final String label;
-  final VoidCallback onTap;
-  final bool highlight;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        margin: const EdgeInsets.symmetric(horizontal: 2),
-        decoration: BoxDecoration(
-          color: highlight ? const Color(0xFF6366F1).withValues(alpha: 0.25) : const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: highlight ? const Color(0xFF818CF8) : const Color(0xFF334155),
-            width: 0.8,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: highlight ? const Color(0xFF818CF8) : Colors.white,
-            fontFamily: 'monospace',
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ToolbarIconBtn extends StatelessWidget {
-  const _ToolbarIconBtn({
+class _MiniIconBtn extends StatelessWidget {
+  const _MiniIconBtn({
     required this.icon,
     required this.tooltip,
     required this.onTap,
@@ -1297,12 +1262,19 @@ class _ToolbarIconBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.all(6),
-      icon: Icon(icon, size: 18, color: AppColors.textSecondary),
-      tooltip: tooltip,
-      onPressed: onTap,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        padding: const EdgeInsets.all(5),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: const Color(0xFF334155), width: 0.8),
+        ),
+        child: Icon(icon, size: 14, color: AppColors.textSecondary),
+      ),
     );
   }
 }

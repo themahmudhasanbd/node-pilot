@@ -14,8 +14,9 @@ enum ConnPhase { connecting, success, failed }
 
 // ─────────────────── VPS Detail Screen (connection gate) ───────────────────
 class VpsDetailScreen extends ConsumerStatefulWidget {
-  const VpsDetailScreen({super.key, required this.profile});
+  const VpsDetailScreen({super.key, required this.profile, this.initialIndex = 0});
   final ServerProfile profile;
+  final int initialIndex;
 
   @override
   ConsumerState<VpsDetailScreen> createState() => _VpsDetailScreenState();
@@ -30,7 +31,7 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 4, vsync: this, initialIndex: widget.initialIndex);
     _doConnect();
   }
 

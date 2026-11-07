@@ -31,6 +31,9 @@ class ServerProfile extends HiveObject {
   @HiveField(5)
   AuthType authType;
 
+  @HiveField(6)
+  bool vncEnabled;
+
   ServerProfile({
     required this.id,
     required this.name,
@@ -38,7 +41,32 @@ class ServerProfile extends HiveObject {
     required this.port,
     required this.username,
     required this.authType,
+    this.vncEnabled = false,
   });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'host': host,
+        'port': port,
+        'username': username,
+        'authType': authType.name,
+        'vncEnabled': vncEnabled,
+      };
+
+  factory ServerProfile.fromMap(Map<String, dynamic> map) {
+    return ServerProfile(
+      id: map['id'] as String,
+      name: map['name'] as String,
+      host: map['host'] as String,
+      port: (map['port'] as num?)?.toInt() ?? 22,
+      username: map['username'] as String,
+      authType: (map['authType'] == 'privateKey')
+          ? AuthType.privateKey
+          : AuthType.password,
+      vncEnabled: map['vncEnabled'] as bool? ?? false,
+    );
+  }
 }
 
 class ServerProfileAdapter extends TypeAdapter<ServerProfile> {
@@ -60,17 +88,19 @@ class ServerProfileAdapter extends TypeAdapter<ServerProfile> {
       port: fields[3] as int,
       username: fields[4] as String,
       authType: fields[5] as AuthType,
+      vncEnabled: fields.containsKey(6) ? (fields[6] as bool) : false,
     );
   }
   @override
   void write(BinaryWriter writer, ServerProfile obj) {
     writer
-      ..writeByte(6)
+      ..writeByte(7)
       ..writeByte(0)..write(obj.id)
       ..writeByte(1)..write(obj.name)
       ..writeByte(2)..write(obj.host)
       ..writeByte(3)..write(obj.port)
       ..writeByte(4)..write(obj.username)
-      ..writeByte(5)..write(obj.authType);
+      ..writeByte(5)..write(obj.authType)
+      ..writeByte(6)..write(obj.vncEnabled);
   }
 }

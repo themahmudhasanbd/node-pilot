@@ -1,9 +1,14 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+
 import '../../core/theme/app_theme.dart';
+import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
+import '../servers/servers_providers.dart';
 
 class MoreScreen extends ConsumerStatefulWidget {
   const MoreScreen({super.key});
@@ -13,388 +18,501 @@ class MoreScreen extends ConsumerStatefulWidget {
 }
 
 class _MoreScreenState extends ConsumerState<MoreScreen> {
+  static const _storage = FlutterSecureStorage();
+
+  // Terminal Prefs
+  double _terminalFontSize = 13.0;
+  bool _tmuxAutoAttach = true;
+  bool _bellVibration = true;
+
+  // VNC Prefs
+  String _vncDefaultMode = 'touch'; // 'touch' or 'trackpad'
+  String _vncDisplayFit = 'fit'; // 'fit' or 'original'
+  double _mouseSensitivity = 1.0;
+
+  // Security Prefs
   bool _lockEnabled = false;
-  bool _bioEnabled = false;
+  bool _biometricEnabled = false;
   bool _hasPin = false;
-  bool _canBio = false;
-  bool _loading = true;
+
+  bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
-    _loadSecuritySettings();
+    _loadPreferences();
   }
 
-  Future<void> _loadSecuritySettings() async {
-    final sec = ref.read(securityServiceProvider);
-    final lock = await sec.isLockEnabled();
-    final bio = await sec.isBiometricEnabled();
-    final hasPin = await sec.hasPinCode();
-    final canBio = await sec.canCheckBiometrics();
+  Future<void> _loadPreferences() async {
+    final security = ref.read(securityServiceProvider);
+
+    final lock = await security.isLockEnabled();
+    final bio = await security.isBiometricEnabled();
+    final pin = await security.hasPinCode();
+
+    final fontSizeStr = await _storage.read(key: 'terminal_font_size');
+    final tmuxStr = await _storage.read(key: 'terminal_tmux_auto');
+    final vibeStr = await _storage.read(key: 'terminal_bell_vibe');
+    final vncModeStr = await _storage.read(key: 'vnc_default_mode');
+    final vncFitStr = await _storage.read(key: 'vnc_display_fit');
+    final vncSensStr = await _storage.read(key: 'vnc_mouse_sensitivity');
 
     if (mounted) {
       setState(() {
+        _terminalFontSize = double.tryParse(fontSizeStr ?? '') ?? 13.0;
+        _tmuxAutoAttach = tmuxStr != 'false';
+        _bellVibration = vibeStr != 'false';
+        _vncDefaultMode = vncModeStr ?? 'touch';
+        _vncDisplayFit = vncFitStr ?? 'fit';
+        _mouseSensitivity = double.tryParse(vncSensStr ?? '') ?? 1.0;
         _lockEnabled = lock;
-        _bioEnabled = bio;
-        _hasPin = hasPin;
-        _canBio = canBio;
-        _loading = false;
+        _biometricEnabled = bio;
+        _hasPin = pin;
+        _isLoading = false;
       });
     }
   }
 
-  Future<void> _toggleLock(bool val) async {
-    final sec = ref.read(securityServiceProvider);
-    if (val && !_hasPin) {
-      // Must set PIN first
-      _showSetPinDialog(onSuccess: () async {
-        await sec.setLockEnabled(true);
-        setState(() {
-          _lockEnabled = true;
-          _hasPin = true;
-        });
-      });
-      return;
-    }
-
-    await sec.setLockEnabled(val);
-    setState(() => _lockEnabled = val);
+  Future<void> _savePreference(String key, dynamic val) async {
+    await _storage.write(key: key, value: val.toString());
   }
 
-  Future<void> _toggleBio(bool val) async {
-    final sec = ref.read(securityServiceProvider);
-    if (val) {
-      final ok = await sec.authenticateWithBiometrics(
-        reason: 'Scan fingerprint to enable Biometric Unlock',
-      );
-      if (!ok) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Biometric verification cancelled or not recognized.'),
-              backgroundColor: AppColors.warning,
-            ),
-          );
-        }
-        return;
-      }
-    }
-    await sec.setBiometricEnabled(val);
-    setState(() => _bioEnabled = val);
+  void _exportServersJson(BuildContext context) {
+    final servers = ref.read(serversProvider).asData?.value ?? [];
+    final jsonList = servers.map((s) => s.toMap()).toList();
+    final jsonStr = jsonEncode(jsonList);
+    Clipboard.setData(ClipboardData(text: jsonStr));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Server profiles exported to clipboard as JSON!'),
+        backgroundColor: AppColors.success,
+      ),
+    );
   }
 
-  void _showSetPinDialog({VoidCallback? onSuccess}) {
-    final pinController = TextEditingController();
-    final confirmController = TextEditingController();
-    String? errorText;
-
+  void _showImportDialog(BuildContext context) {
+    final controller = TextEditingController();
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            backgroundColor: AppColors.surface,
-            title: const Row(
-              children: [
-                Icon(LucideIcons.keyRound, color: AppColors.primary, size: 20),
-                SizedBox(width: 10),
-                Text('Set 4-Digit App PIN', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'This PIN protects your servers, SSH credentials, and active terminals.',
-                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: pinController,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  maxLength: 4,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: InputDecoration(
-                    labelText: 'Enter 4-Digit PIN',
-                    prefixIcon: const Icon(LucideIcons.lock, size: 16),
-                    counterText: '',
-                    errorText: errorText,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: confirmController,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  maxLength: 4,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(
-                    labelText: 'Confirm PIN',
-                    prefixIcon: Icon(LucideIcons.checkCheck, size: 16),
-                    counterText: '',
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () async {
-                  if (pinController.text.length != 4) {
-                    setDialogState(() => errorText = 'PIN must be exactly 4 digits');
-                    return;
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.card,
+        title: const Text('Import Servers JSON', style: TextStyle(color: AppColors.textPrimary)),
+        content: TextField(
+          controller: controller,
+          maxLines: 6,
+          decoration: const InputDecoration(
+            hintText: 'Paste server profiles JSON array here...',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              try {
+                final list = jsonDecode(controller.text);
+                if (list is List) {
+                  int count = 0;
+                  final notifier = ref.read(serversProvider.notifier);
+                  for (final item in list) {
+                    if (item is Map<String, dynamic>) {
+                      final profile = ServerProfile.fromMap(item);
+                      await notifier.add(profile);
+                      count++;
+                    }
                   }
-                  if (pinController.text != confirmController.text) {
-                    setDialogState(() => errorText = 'PINs do not match');
-                    return;
-                  }
-
-                  await ref.read(securityServiceProvider).setPinCode(pinController.text);
+                  if (ctx.mounted) Navigator.pop(ctx);
                   if (context.mounted) {
-                    Navigator.pop(ctx);
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('App PIN set successfully!'),
+                      SnackBar(
+                        content: Text('Successfully imported $count server(s)!'),
                         backgroundColor: AppColors.success,
                       ),
                     );
-                    setState(() => _hasPin = true);
-                    onSuccess?.call();
                   }
-                },
-                child: const Text('Save PIN'),
-              ),
-            ],
-          );
-        },
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Failed to import: $e'),
+                      backgroundColor: AppColors.danger,
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSetPinDialog(BuildContext context) {
+    final pinController = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.card,
+        title: const Text('Set New App Lock PIN', style: TextStyle(color: AppColors.textPrimary)),
+        content: TextField(
+          controller: pinController,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          obscureText: true,
+          decoration: const InputDecoration(
+            hintText: 'Enter 4-6 digit numeric PIN',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final pin = pinController.text.trim();
+              if (pin.length < 4) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('PIN must be at least 4 digits')),
+                );
+                return;
+              }
+              final security = ref.read(securityServiceProvider);
+              await security.setPinCode(pin);
+              setState(() => _hasPin = true);
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('App Lock PIN updated successfully!'),
+                    backgroundColor: AppColors.success,
+                  ),
+                );
+              }
+            },
+            child: const Text('Save PIN'),
+          ),
+        ],
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final security = ref.read(securityServiceProvider);
+
+    if (_isLoading) {
+      return const Scaffold(
+        backgroundColor: AppColors.bg,
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
-        title: const Text('Settings & Security', style: TextStyle(fontWeight: FontWeight.w700)),
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-          : ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              children: [
-                // ── Security Header Card ──
-                Container(
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        AppColors.primary.withValues(alpha: 0.15),
-                        const Color(0xFF6366F1).withValues(alpha: 0.08),
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary.withValues(alpha: 0.2),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(LucideIcons.shieldCheck, size: 28, color: AppColors.primary),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Hardware-Backed Security',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              'Private keys & passwords sealed in Android Keystore',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary.withValues(alpha: 0.9),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                const _SectionTitle(title: 'App Lock & Biometrics'),
-                const SizedBox(height: 8),
-
-                Card(
-                  child: Column(
-                    children: [
-                      SwitchListTile(
-                        secondary: const Icon(LucideIcons.lockKeyhole, color: AppColors.primary),
-                        title: const Text('Require App Lock', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                        subtitle: Text(
-                          _lockEnabled ? 'Protected with PIN / Biometrics' : 'App opens immediately without lock',
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-                        ),
-                        value: _lockEnabled,
-                        onChanged: _toggleLock,
-                      ),
-                      if (_lockEnabled && _canBio) ...[
-                        const Divider(height: 1),
-                        SwitchListTile(
-                          secondary: const Icon(LucideIcons.fingerprint, color: Color(0xFF34D399)),
-                          title: const Text('Biometric Authentication', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                          subtitle: const Text('Unlock with Fingerprint or Face ID', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                          value: _bioEnabled,
-                          onChanged: _toggleBio,
-                        ),
-                      ],
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(LucideIcons.keyRound, color: AppColors.warning),
-                        title: Text(_hasPin ? 'Change App PIN' : 'Set 4-Digit PIN', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                        subtitle: Text(
-                          _hasPin ? 'Current PIN is configured' : 'Set a 4-digit numeric fallback PIN',
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-                        ),
-                        trailing: const Icon(LucideIcons.chevronRight, size: 18, color: AppColors.textSecondary),
-                        onTap: () => _showSetPinDialog(),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                const _SectionTitle(title: 'Cloud Desktop & Terminal'),
-                const SizedBox(height: 8),
-
-                Card(
-                  child: Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(LucideIcons.monitorCheck, color: Color(0xFF60A5FA)),
-                        title: const Text('Safe VNC Isolation', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                        subtitle: const Text('Uses dedicated display :10+ to preserve host VNC setups', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                        trailing: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: const Text('ACTIVE', style: TextStyle(color: Color(0xFF10B981), fontSize: 10, fontWeight: FontWeight.w700)),
-                        ),
-                      ),
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(LucideIcons.terminal, color: Color(0xFFA78BFA)),
-                        title: const Text('Persistent Shell Engine', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                        subtitle: const Text('Auto tmux session attaches across network drops', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                        trailing: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF6366F1).withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: const Text('TMUX', style: TextStyle(color: Color(0xFF818CF8), fontSize: 10, fontWeight: FontWeight.w700)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                const _SectionTitle(title: 'About RemoteVPS'),
-                const SizedBox(height: 8),
-
-                Card(
-                  child: ListTile(
-                    leading: const Icon(LucideIcons.info, color: AppColors.primary),
-                    title: const Text('RemoteVPS Pro', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    subtitle: const Text('Version 0.1.5 • ThunderNexus Mobile Engine', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                    trailing: const Icon(LucideIcons.chevronRight, size: 18, color: AppColors.textSecondary),
-                    onTap: () => _showAboutSheet(context),
-                  ),
-                ),
-                const SizedBox(height: 32),
-              ],
-            ),
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle({required this.title});
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      title,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w700,
-        color: AppColors.textSecondary,
-        letterSpacing: 0.5,
-      ),
-    );
-  }
-}
-
-void _showAboutSheet(BuildContext context) {
-  showModalBottomSheet(
-    context: context,
-    backgroundColor: AppColors.surface,
-    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-    builder: (_) => Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(LucideIcons.server, color: AppColors.primary, size: 24),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(8),
               ),
-              const SizedBox(width: 14),
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('RemoteVPS Pro', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                  Text('Version 0.1.5 (Release)', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                ],
+              child: const Icon(LucideIcons.settings, color: AppColors.primary, size: 20),
+            ),
+            const SizedBox(width: 10),
+            const Text(
+              'Settings & Security',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
+          ],
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // Security Section
+          _buildSectionHeader('Security & App Lock', LucideIcons.shieldCheck),
+          const SizedBox(height: 10),
+          _buildCard(
+            children: [
+              SwitchListTile(
+                secondary: const Icon(LucideIcons.lock, color: AppColors.primary),
+                title: const Text('Require App Lock on Launch',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('Protect VPS credentials with biometric/PIN',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                value: _lockEnabled,
+                onChanged: (val) async {
+                  await security.setLockEnabled(val);
+                  setState(() => _lockEnabled = val);
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(LucideIcons.fingerprint, color: AppColors.accent),
+                title: const Text('Biometric Authentication',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('Fingerprint or Face Unlock if supported',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                value: _biometricEnabled,
+                onChanged: _lockEnabled
+                    ? (val) async {
+                        await security.setBiometricEnabled(val);
+                        setState(() => _biometricEnabled = val);
+                      }
+                    : null,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(LucideIcons.keyRound, color: AppColors.warning),
+                title: const Text('Change App Lock PIN',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: Text(_hasPin ? 'PIN is configured' : 'No PIN set (Set one for fallback)',
+                    style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                trailing: const Icon(LucideIcons.chevronRight, size: 18, color: AppColors.textSecondary),
+                onTap: () => _showSetPinDialog(context),
               ),
             ],
           ),
-          const SizedBox(height: 18),
-          const Text(
-            'High-performance SSH & VNC client for Android with Termux-style terminal, RVNC-style Cloud Desktop over encrypted SSH tunneling, and hardware-backed credential protection.',
-            style: TextStyle(color: AppColors.textSecondary, fontSize: 13, height: 1.5),
+          const SizedBox(height: 24),
+
+          // VNC Cloud Desktop Section
+          _buildSectionHeader('VNC Cloud Desktop Preferences', LucideIcons.monitor),
+          const SizedBox(height: 10),
+          _buildCard(
+            children: [
+              ListTile(
+                leading: const Icon(LucideIcons.mousePointer, color: AppColors.accent),
+                title: const Text('Default Pointer Mode',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: Text(_vncDefaultMode == 'touch'
+                    ? 'Direct Touch (Finger acts as direct screen touch)'
+                    : 'Virtual Trackpad (Finger drives visible mouse pointer)',
+                    style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                trailing: DropdownButton<String>(
+                  value: _vncDefaultMode,
+                  underline: const SizedBox(),
+                  dropdownColor: AppColors.card,
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _vncDefaultMode = val);
+                      _savePreference('vnc_default_mode', val);
+                    }
+                  },
+                  items: const [
+                    DropdownMenuItem(value: 'touch', child: Text('Direct Touch')),
+                    DropdownMenuItem(value: 'trackpad', child: Text('Virtual Mouse')),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(LucideIcons.sliders, color: AppColors.success),
+                title: const Text('Mouse Sensitivity',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: Slider(
+                  value: _mouseSensitivity,
+                  min: 0.5,
+                  max: 2.5,
+                  divisions: 8,
+                  label: '${_mouseSensitivity.toStringAsFixed(1)}x',
+                  onChanged: (val) {
+                    setState(() => _mouseSensitivity = val);
+                    _savePreference('vnc_mouse_sensitivity', val);
+                  },
+                ),
+                trailing: Text('${_mouseSensitivity.toStringAsFixed(1)}x',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(LucideIcons.scaling, color: AppColors.primary),
+                title: const Text('Default Display Fit',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: Text(_vncDisplayFit == 'fit'
+                    ? 'Fit Screen (Scale entire desktop inside phone)'
+                    : '1:1 Original Size (Scrollable canvas)',
+                    style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                trailing: DropdownButton<String>(
+                  value: _vncDisplayFit,
+                  underline: const SizedBox(),
+                  dropdownColor: AppColors.card,
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _vncDisplayFit = val);
+                      _savePreference('vnc_display_fit', val);
+                    }
+                  },
+                  items: const [
+                    DropdownMenuItem(value: 'fit', child: Text('Fit Screen')),
+                    DropdownMenuItem(value: 'original', child: Text('1:1 Scale')),
+                  ],
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 24),
+
+          // Terminal Preferences
+          _buildSectionHeader('SSH Terminal Preferences', LucideIcons.terminal),
+          const SizedBox(height: 10),
+          _buildCard(
+            children: [
+              ListTile(
+                leading: const Icon(LucideIcons.type, color: AppColors.primary),
+                title: const Text('Terminal Font Size',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: Slider(
+                  value: _terminalFontSize,
+                  min: 10.0,
+                  max: 20.0,
+                  divisions: 10,
+                  label: '${_terminalFontSize.toInt()} pt',
+                  onChanged: (val) {
+                    setState(() => _terminalFontSize = val);
+                    _savePreference('terminal_font_size', val);
+                  },
+                ),
+                trailing: Text('${_terminalFontSize.toInt()} pt',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(LucideIcons.cpu, color: AppColors.success),
+                title: const Text('Auto-Attach TMUX Sessions',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('Keeps terminal commands running even if phone network drops',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                value: _tmuxAutoAttach,
+                onChanged: (val) {
+                  setState(() => _tmuxAutoAttach = val);
+                  _savePreference('terminal_tmux_auto', val);
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(LucideIcons.vibrate, color: AppColors.warning),
+                title: const Text('Haptic Vibration on Bell / Enter',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('Subtle feedback when pressing shortcut keys or on bell',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                value: _bellVibration,
+                onChanged: (val) {
+                  setState(() => _bellVibration = val);
+                  _savePreference('terminal_bell_vibe', val);
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+
+          // Backup & Data
+          _buildSectionHeader('Backup & Data Sync', LucideIcons.database),
+          const SizedBox(height: 10),
+          _buildCard(
+            children: [
+              ListTile(
+                leading: const Icon(LucideIcons.uploadCloud, color: AppColors.primary),
+                title: const Text('Export Server Fleet Profiles',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('Copy JSON profiles to clipboard',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                trailing: const Icon(LucideIcons.copy, size: 18, color: AppColors.textSecondary),
+                onTap: () => _exportServersJson(context),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(LucideIcons.downloadCloud, color: AppColors.accent),
+                title: const Text('Import Server Fleet Profiles',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('Paste JSON backup to restore servers',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                trailing: const Icon(LucideIcons.plusCircle, size: 18, color: AppColors.textSecondary),
+                onTap: () => _showImportDialog(context),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+
+          // About App
+          _buildSectionHeader('About RemoteVPS', LucideIcons.info),
+          const SizedBox(height: 10),
+          _buildCard(
+            children: [
+              ListTile(
+                leading: CircleAvatar(
+                  radius: 16,
+                  backgroundColor: AppColors.primary.withValues(alpha: 0.15),
+                  child: const Icon(LucideIcons.server,
+                      size: 16, color: AppColors.primary),
+                ),
+                title: const Text('RemoteVPS Mobile',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+                subtitle: const Text('v0.1.8 (Release Build 9) — Pro Edition',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
+                trailing: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.success.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text('Up to date',
+                      style: TextStyle(
+                          color: AppColors.success,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold)),
+                ),
+              ),
+              const Divider(height: 1),
+              const Padding(
+                padding: EdgeInsets.all(14),
+                child: Text(
+                  'RemoteVPS provides a high-performance SSH terminal with persistent TMUX sessions, zero-setup isolated VNC Cloud Desktop, moveable floating controls, and native SFTP management.',
+                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.4),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 32),
         ],
       ),
-    ),
-  );
+    );
+  }
+
+  Widget _buildSectionHeader(String title, IconData icon) {
+    return Row(
+      children: [
+        Icon(icon, size: 16, color: AppColors.primary),
+        const SizedBox(width: 8),
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.5,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCard({required List<Widget> children}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
 }
