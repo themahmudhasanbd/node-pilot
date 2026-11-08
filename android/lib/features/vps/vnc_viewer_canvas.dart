@@ -72,11 +72,13 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   Option<SendPort> _isolateSendPort = none();
   Option<StreamSubscription<Object?>> _streamSubscription = none();
   Timer? _clipboardTimer;
-  Timer? _frameRequestDebounce;
-  Timer? _liveUpdateTimer;
   Timer? _watchdogTimer;
   DateTime _lastFrameReceived = DateTime.now();
   Uint8List? _decodeBuffer;
+
+  bool _updateInFlight = false;
+  bool _pendingUpdateRequest = false;
+  DateTime? _lastPointerSendTime;
 
   int _remoteWidth = 1024;
   int _remoteHeight = 768;
@@ -150,6 +152,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
             frameBufferUpdate: (update) {
               _isolateSendPort = some(update.sendPort);
               _lastFrameReceived = DateTime.now();
+              _updateInFlight = false;
               _remoteWidth = update.frameBufferWidth;
               _remoteHeight = update.frameBufferHeight;
 
@@ -187,12 +190,17 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
                           rectangle.byteData.offsetInBytes,
                           rectangle.width * rectangle.height,
                         );
-                        for (int y = 0; y < rectangle.height; y++) {
-                          final int destOffset = (rectangle.y + y) * fbWidth + rectangle.x;
-                          final int srcOffset = y * rectangle.width;
-                          if (destOffset + rectangle.width <= fbU32.length &&
-                              srcOffset + rectangle.width <= rectU32.length) {
-                            fbU32.setRange(destOffset, destOffset + rectangle.width, rectU32, srcOffset);
+                        // Fast path: bulk copy full framebuffer in a single C memmove
+                        if (rectangle.x == 0 && rectangle.y == 0 && rectangle.width == fbWidth && rectU32.length == fbU32.length) {
+                          fbU32.setRange(0, fbU32.length, rectU32);
+                        } else {
+                          for (int y = 0; y < rectangle.height; y++) {
+                            final int destOffset = (rectangle.y + y) * fbWidth + rectangle.x;
+                            final int srcOffset = y * rectangle.width;
+                            if (destOffset + rectangle.width <= fbU32.length &&
+                                srcOffset + rectangle.width <= rectU32.length) {
+                              fbU32.setRange(destOffset, destOffset + rectangle.width, rectU32, srcOffset);
+                            }
                           }
                         }
                       },
@@ -222,17 +230,11 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       ),
     );
 
-    // Continuous 50ms live stream polling loop (~20 FPS)
-    _liveUpdateTimer?.cancel();
-    _liveUpdateTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      _requestFrameUpdate();
-    });
-
-    // Watchdog heartbeat: if connection is idle for >200ms, keep stream alive
+    // Watchdog heartbeat: if idle for >500ms and no update in-flight, ping server gently
     _watchdogTimer?.cancel();
-    _watchdogTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (DateTime.now().difference(_lastFrameReceived).inMilliseconds > 180) {
-        _requestFrameUpdate();
+    _watchdogTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!_updateInFlight && DateTime.now().difference(_lastFrameReceived).inMilliseconds > 450) {
+        _requestFrameUpdate(force: true);
       }
     });
 
@@ -249,7 +251,13 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     });
   }
 
-  void _requestFrameUpdate() {
+  void _requestFrameUpdate({bool force = false}) {
+    if (_updateInFlight && !force) {
+      _pendingUpdateRequest = true;
+      return;
+    }
+    _updateInFlight = true;
+    _pendingUpdateRequest = false;
     _isolateSendPort.match(
       () {},
       (sendPort) => sendPort.send(
@@ -290,8 +298,10 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         }
         _isDecoding = false;
 
-        // Promptly request the next frame for continuous real-time rendering
-        _requestFrameUpdate();
+        // Clean self-clocked stream: request next frame once previous is displayed
+        if (_pendingUpdateRequest || mounted) {
+          _requestFrameUpdate();
+        }
 
         if (_needsDecode && mounted) {
           _triggerFrameDecode(frameBuffer, width, height);
@@ -304,13 +314,13 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _streamSubscription.match(() {}, (sub) => sub.cancel());
     _isolate.match(() {}, (iso) => iso.kill(priority: Isolate.immediate));
     _clipboardTimer?.cancel();
-    _liveUpdateTimer?.cancel();
     _watchdogTimer?.cancel();
-    _frameRequestDebounce?.cancel();
     _longPressTimer?.cancel();
     _currentImage?.dispose();
     _currentImage = null;
     _frameBuffer = none();
+    _updateInFlight = false;
+    _pendingUpdateRequest = false;
   }
 
   @override
@@ -560,12 +570,16 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         // Screen frame stays COMPLETELY fixed in place!
         _cursorX = (_cursorX + event.localDelta.dx * widget.mouseSensitivity).clamp(0.0, _remoteWidth - 1.0);
         _cursorY = (_cursorY + event.localDelta.dy * widget.mouseSensitivity).clamp(0.0, _remoteHeight - 1.0);
-        sendPointer(
-          x: _cursorX.toInt(),
-          y: _cursorY.toInt(),
-          button1Down: _isDragLocked || _isSingleFingerDragging,
-        );
-        setState(() {}); // Synchronous local mouse pointer rendering
+
+        final now = DateTime.now();
+        if (_lastPointerSendTime == null || now.difference(_lastPointerSendTime!).inMilliseconds >= 16) {
+          _lastPointerSendTime = now;
+          sendPointer(
+            x: _cursorX.toInt(),
+            y: _cursorY.toInt(),
+            button1Down: _isDragLocked || _isSingleFingerDragging,
+          );
+        }
       }
     } else if (_activePointers.length >= 2) {
       if (_twoFingerDownPos != null && (event.localPosition - _twoFingerDownPos!).distance > 16) {
@@ -702,27 +716,11 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           child: SizedBox(
             width: canvasSize.width,
             height: canvasSize.height,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                RawImage(
-                  image: _currentImage,
-                  fit: BoxFit.contain,
-                  width: canvasSize.width,
-                  height: canvasSize.height,
-                ),
-                // Crisp hardware-style mouse cursor overlay in Trackpad mode
-                if (_currentMode == VncInteractionMode.trackpad)
-                  Positioned(
-                    left: (_cursorX / _remoteWidth) * canvasSize.width,
-                    top: (_cursorY / _remoteHeight) * canvasSize.height,
-                    child: IgnorePointer(
-                      child: _VirtualMousePointer(
-                        isDragLocked: _isDragLocked,
-                      ),
-                    ),
-                  ),
-              ],
+            child: RawImage(
+              image: _currentImage,
+              fit: BoxFit.contain,
+              width: canvasSize.width,
+              height: canvasSize.height,
             ),
           ),
         );
@@ -801,76 +799,4 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       },
     );
   }
-}
-
-class _VirtualMousePointer extends StatelessWidget {
-  const _VirtualMousePointer({required this.isDragLocked});
-
-  final bool isDragLocked;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: const Size(20, 24),
-      painter: _MousePointerPainter(isDragLocked: isDragLocked),
-    );
-  }
-}
-
-class _MousePointerPainter extends CustomPainter {
-  _MousePointerPainter({required this.isDragLocked});
-
-  final bool isDragLocked;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(0, 0)
-      ..lineTo(0, 18)
-      ..lineTo(4.5, 14.5)
-      ..lineTo(8, 22)
-      ..lineTo(11, 20.5)
-      ..lineTo(7.5, 13)
-      ..lineTo(14, 13)
-      ..close();
-
-    // Drop shadow for visibility on dark/light desktops
-    canvas.drawPath(
-      path.shift(const Offset(1.2, 1.8)),
-      Paint()
-        ..color = Colors.black.withValues(alpha: 0.55)
-        ..style = PaintingStyle.fill
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
-    );
-
-    // Thick crisp black border
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = Colors.black
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    // White fill or vibrant cyan when drag locked
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = isDragLocked ? const Color(0xFF38BDF8) : Colors.white
-        ..style = PaintingStyle.fill,
-    );
-
-    // Drag lock circular badge
-    if (isDragLocked) {
-      final badgeCenter = const Offset(16, 7);
-      canvas.drawCircle(badgeCenter, 6, Paint()..color = const Color(0xFF0284C7));
-      canvas.drawCircle(badgeCenter, 4, Paint()..color = Colors.white);
-      canvas.drawCircle(badgeCenter, 2, Paint()..color = const Color(0xFF0284C7));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _MousePointerPainter oldDelegate) =>
-      oldDelegate.isDragLocked != isDragLocked;
 }

@@ -115,26 +115,34 @@ class SshConnectionManager {
         session.channels.add(forwardChannel);
 
         clientSocket.listen(
-          (data) => forwardChannel.sink.add(data),
+          (data) {
+            try {
+              forwardChannel.sink.add(data);
+            } catch (_) {}
+          },
           onDone: () {
-            forwardChannel.close();
-            clientSocket.close();
+            try { forwardChannel.close(); } catch (_) {}
+            try { clientSocket.close(); } catch (_) {}
           },
           onError: (_) {
-            forwardChannel.close();
-            clientSocket.close();
+            try { forwardChannel.close(); } catch (_) {}
+            try { clientSocket.close(); } catch (_) {}
           },
         );
 
         forwardChannel.stream.listen(
-          (data) => clientSocket.add(data),
+          (data) {
+            try {
+              clientSocket.add(data);
+            } catch (_) {}
+          },
           onDone: () {
-            clientSocket.close();
-            forwardChannel.close();
+            try { clientSocket.close(); } catch (_) {}
+            try { forwardChannel.close(); } catch (_) {}
           },
           onError: (_) {
-            clientSocket.close();
-            forwardChannel.close();
+            try { clientSocket.close(); } catch (_) {}
+            try { forwardChannel.close(); } catch (_) {}
           },
         );
       } catch (e) {

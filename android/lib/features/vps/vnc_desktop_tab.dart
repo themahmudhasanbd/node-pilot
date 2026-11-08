@@ -97,19 +97,23 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
       final savedPass = forcePassword ?? await vault.getVncPassword(widget.profile.id);
       final savedPort = forcePort ?? await vault.getVncPort(widget.profile.id);
 
-      final status = await ref.read(sshServiceProvider).checkWorkspaceStatus(widget.profile);
-      _detectedPorts = status.detectedVncPorts;
+      int targetPort = savedPort ?? 5901;
 
-      if (!status.vncRunning && savedPort == null) {
-        if (!mounted) return;
-        setState(() {
-          _initializing = false;
-          _error = 'NOT_CONFIGURED';
-        });
-        return;
+      if (savedPort == null) {
+        final status = await ref.read(sshServiceProvider).checkWorkspaceStatus(widget.profile);
+        _detectedPorts = status.detectedVncPorts;
+
+        if (!status.vncRunning) {
+          if (!mounted) return;
+          setState(() {
+            _initializing = false;
+            _error = 'NOT_CONFIGURED';
+          });
+          return;
+        }
+        targetPort = status.activeVncPort;
       }
 
-      final targetPort = savedPort ?? status.activeVncPort;
       _activePort = targetPort;
       _portController.text = targetPort.toString();
 
