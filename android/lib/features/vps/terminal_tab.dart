@@ -58,6 +58,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   bool _ctrlActive = false;
   bool _altActive = false;
   bool _shiftActive = false;
+  bool _selectModeActive = false;
   double _fontSize = 13.0;
 
   TerminalTabItem? get _activeTab =>
@@ -569,11 +570,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       // Copy to Android device clipboard
       await Clipboard.setData(ClipboardData(text: text));
 
-      // Also sync to remote VPS tmux buffer / clipboard over SSH
-      try {
-        final b64 = base64Encode(utf8.encode(text));
-        tab.session?.write(utf8.encode('if command -v tmux >/dev/null 2>&1; then echo "$b64" | base64 -d | tmux load-buffer -; fi\n'));
-      } catch (_) {}
+      // Also silently sync to remote VPS tmux buffer / clipboard over SSH
+      _syncToVpsClipboard(text);
 
       if (mounted) {
         final lineCount = text.split('\n').length;
@@ -592,6 +590,20 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         );
       }
     }
+  }
+
+  void _syncToVpsClipboard(String text) {
+    if (text.isEmpty) return;
+    try {
+      final b64 = base64Encode(utf8.encode(text));
+      unawaited(
+        ref.read(sshServiceProvider).exec(
+          widget.profile,
+          'if command -v tmux >/dev/null 2>&1; then echo "$b64" | base64 -d | tmux load-buffer -; fi',
+          timeout: const Duration(seconds: 4),
+        ),
+      );
+    } catch (_) {}
   }
 
   void _showSearchDialog() {
@@ -1242,6 +1254,33 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                         onPressed: _showSnippetsSheet,
                       ),
                       const SizedBox(width: 4),
+                      // Text Selection Mode Toggle
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          LucideIcons.mousePointerClick,
+                          size: 15,
+                          color: _selectModeActive ? AppColors.primary : AppColors.textSecondaryOf(context),
+                        ),
+                        tooltip: _selectModeActive ? 'Exit Selection Mode' : 'Text Selection Mode (Drag to select)',
+                        onPressed: () {
+                          setState(() => _selectModeActive = !_selectModeActive);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                _selectModeActive
+                                    ? 'Text Selection Mode ON: Drag finger across terminal to select'
+                                    : 'Text Selection Mode OFF: Normal scroll active',
+                              ),
+                              duration: const Duration(seconds: 1),
+                              behavior: SnackBarBehavior.floating,
+                              backgroundColor: const Color(0xFF1E293B),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 4),
                       // Copy All Terminal Output
                       IconButton(
                         visualDensity: VisualDensity.compact,
@@ -1362,6 +1401,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
           onPaste: _showClipboardInspector,
           onToggleKeyboard: _toggleSoftKeyboard,
+          selectModeActive: _selectModeActive,
+          onToggleSelectMode: () => setState(() => _selectModeActive = !_selectModeActive),
         ),
       ],
     );
@@ -1530,6 +1571,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     return _TerminalScrollGestureWrapper(
       tab: tab,
       fontSize: _fontSize,
+      selectModeActive: _selectModeActive,
+      onSyncVpsClipboard: _syncToVpsClipboard,
       child: terminalWidget,
     );
   }
@@ -1539,12 +1582,16 @@ class _TerminalScrollGestureWrapper extends StatefulWidget {
   const _TerminalScrollGestureWrapper({
     required this.tab,
     required this.fontSize,
+    required this.selectModeActive,
     required this.child,
+    this.onSyncVpsClipboard,
   });
 
   final TerminalTabItem tab;
   final double fontSize;
+  final bool selectModeActive;
   final Widget child;
+  final ValueChanged<String>? onSyncVpsClipboard;
 
   @override
   State<_TerminalScrollGestureWrapper> createState() =>
@@ -1556,10 +1603,60 @@ class _TerminalScrollGestureWrapperState
   double _accumulatedDelta = 0.0;
   bool _isScrolledUp = false;
 
+  // Text selection gesture state
+  CellOffset? _selectStartCell;
+  CellOffset? _selectCurrentCell;
+  Timer? _longPressTimer;
+  bool _isLongPressSelecting = false;
+  Offset? _pointerDownPos;
+
+  static final Map<double, double> _charWidthCache = {};
+
+  double _getCharWidth(double fontSize) {
+    return _charWidthCache.putIfAbsent(fontSize, () {
+      final textPainter = TextPainter(
+        text: TextSpan(
+          text: 'mmmmmmmmmm',
+          style: TextStyle(
+            fontFamily: 'JetBrainsMono',
+            fontSize: fontSize,
+            height: 1.35,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final w = textPainter.width / 10.0;
+      textPainter.dispose();
+      return w > 0 ? w : (fontSize * 0.6);
+    });
+  }
+
+  CellOffset _cellFromLocalOffset(Offset localPos) {
+    const padLeft = 10.0;
+    const padTop = 10.0;
+    final charWidth = _getCharWidth(widget.fontSize);
+    final lineHeight = widget.fontSize * 1.35;
+    final scrollY = widget.tab.scrollController.hasClients
+        ? widget.tab.scrollController.offset
+        : 0.0;
+
+    final x = (localPos.dx - padLeft).clamp(0.0, double.infinity);
+    final y = (localPos.dy - padTop + scrollY).clamp(0.0, double.infinity);
+
+    final viewWidth = widget.tab.terminal.viewWidth > 0 ? widget.tab.terminal.viewWidth : 80;
+    final col = (x / charWidth).floor().clamp(0, viewWidth - 1);
+    final linesCount = widget.tab.terminal.buffer.lines.length;
+    final maxRow = linesCount > 0 ? linesCount - 1 : 0;
+    final row = (y / lineHeight).floor().clamp(0, maxRow);
+
+    return CellOffset(col, row);
+  }
+
   @override
   void initState() {
     super.initState();
     widget.tab.scrollController.addListener(_onScrollUpdated);
+    widget.tab.controller.addListener(_onSelectionUpdated);
   }
 
   @override
@@ -1569,12 +1666,22 @@ class _TerminalScrollGestureWrapperState
       oldWidget.tab.scrollController.removeListener(_onScrollUpdated);
       widget.tab.scrollController.addListener(_onScrollUpdated);
     }
+    if (oldWidget.tab.controller != widget.tab.controller) {
+      oldWidget.tab.controller.removeListener(_onSelectionUpdated);
+      widget.tab.controller.addListener(_onSelectionUpdated);
+    }
   }
 
   @override
   void dispose() {
+    _longPressTimer?.cancel();
     widget.tab.scrollController.removeListener(_onScrollUpdated);
+    widget.tab.controller.removeListener(_onSelectionUpdated);
     super.dispose();
+  }
+
+  void _onSelectionUpdated() {
+    if (mounted) setState(() {});
   }
 
   void _onScrollUpdated() {
@@ -1602,16 +1709,126 @@ class _TerminalScrollGestureWrapperState
     }
   }
 
+  Future<void> _copySelection(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    HapticFeedback.mediumImpact();
+
+    widget.onSyncVpsClipboard?.call(text);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✓ Copied ${text.length} characters to clipboard'),
+          duration: const Duration(milliseconds: 1400),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF1E293B),
+        ),
+      );
+    }
+    widget.tab.controller.clearSelection();
+  }
+
+  void _selectCurrentLine() {
+    final selection = widget.tab.controller.selection;
+    final buffer = widget.tab.terminal.buffer;
+    if (buffer.lines.length == 0) return;
+    final startRow = selection != null ? selection.begin.y.clamp(0, buffer.lines.length - 1) : 0;
+    final endRow = selection != null ? selection.end.y.clamp(0, buffer.lines.length - 1) : startRow;
+    final maxCol = (widget.tab.terminal.viewWidth - 1).clamp(0, 500);
+
+    widget.tab.controller.setSelection(
+      buffer.createAnchor(0, startRow),
+      buffer.createAnchor(maxCol, endRow),
+      mode: SelectionMode.line,
+    );
+    HapticFeedback.selectionClick();
+  }
+
+  void _selectAll() {
+    final buffer = widget.tab.terminal.buffer;
+    if (buffer.lines.length == 0) return;
+    final maxRow = (buffer.lines.length - 1).clamp(0, 50000);
+    final maxCol = (widget.tab.terminal.viewWidth - 1).clamp(0, 500);
+
+    widget.tab.controller.setSelection(
+      buffer.createAnchor(0, 0),
+      buffer.createAnchor(maxCol, maxRow),
+      mode: SelectionMode.line,
+    );
+    HapticFeedback.mediumImpact();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final selection = widget.tab.controller.selection;
+    final hasSelection = selection != null;
+    final selectedText = hasSelection ? widget.tab.terminal.buffer.getText(selection) : '';
+
     return Stack(
       children: [
         Listener(
           behavior: HitTestBehavior.translucent,
-          onPointerDown: (_) {
-            _accumulatedDelta = 0.0;
+          onPointerDown: (event) {
+            _pointerDownPos = event.localPosition;
+            _longPressTimer?.cancel();
+
+            if (widget.selectModeActive) {
+              _selectStartCell = _cellFromLocalOffset(event.localPosition);
+              _selectCurrentCell = _selectStartCell;
+              if (_selectStartCell != null) {
+                widget.tab.controller.setSelection(
+                  widget.tab.terminal.buffer.createAnchorFromOffset(_selectStartCell!),
+                  widget.tab.terminal.buffer.createAnchorFromOffset(_selectStartCell!),
+                  mode: SelectionMode.line,
+                );
+                HapticFeedback.selectionClick();
+              }
+            } else {
+              _accumulatedDelta = 0.0;
+              // Detect touch long-press (380ms) for direct word selection
+              _longPressTimer = Timer(const Duration(milliseconds: 380), () {
+                if (!mounted) return;
+                final cell = _cellFromLocalOffset(event.localPosition);
+                final boundary = widget.tab.terminal.buffer.getWordBoundary(cell);
+                if (boundary != null) {
+                  widget.tab.controller.setSelection(
+                    widget.tab.terminal.buffer.createAnchorFromOffset(boundary.begin),
+                    widget.tab.terminal.buffer.createAnchorFromOffset(boundary.end),
+                    mode: SelectionMode.line,
+                  );
+                  _selectStartCell = boundary.begin;
+                  _selectCurrentCell = boundary.end;
+                  _isLongPressSelecting = true;
+                  HapticFeedback.mediumImpact();
+                  if (mounted) setState(() {});
+                }
+              });
+            }
           },
           onPointerMove: (event) {
+            if (_pointerDownPos != null) {
+              final distance = (event.localPosition - _pointerDownPos!).distance;
+              if (distance > 10.0) {
+                _longPressTimer?.cancel();
+              }
+            }
+
+            if (widget.selectModeActive || _isLongPressSelecting) {
+              if (_selectStartCell == null) return;
+              final currentCell = _cellFromLocalOffset(event.localPosition);
+              if (currentCell != _selectCurrentCell) {
+                _selectCurrentCell = currentCell;
+                final range = BufferRangeLine(_selectStartCell!, currentCell).normalized;
+                widget.tab.controller.setSelection(
+                  widget.tab.terminal.buffer.createAnchorFromOffset(range.begin),
+                  widget.tab.terminal.buffer.createAnchorFromOffset(range.end),
+                  mode: SelectionMode.line,
+                );
+                HapticFeedback.selectionClick();
+              }
+              return;
+            }
+
             final deltaY = event.localDelta.dy;
             if (deltaY.abs() < 0.2) return;
 
@@ -1650,8 +1867,160 @@ class _TerminalScrollGestureWrapperState
               }
             }
           },
+          onPointerUp: (_) {
+            _longPressTimer?.cancel();
+            _isLongPressSelecting = false;
+            _pointerDownPos = null;
+          },
+          onPointerCancel: (_) {
+            _longPressTimer?.cancel();
+            _isLongPressSelecting = false;
+            _pointerDownPos = null;
+          },
           child: widget.child,
         ),
+
+        // ── Floating Selection Action Capsule ──
+        if (hasSelection && selectedText.isNotEmpty)
+          Positioned(
+            top: 10,
+            left: 12,
+            right: 12,
+            child: Material(
+              color: Colors.transparent,
+              elevation: 10,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.96),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppColors.primary.withValues(alpha: 0.7),
+                    width: 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.2),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.6),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.textSelect, size: 14, color: AppColors.primary),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${selectedText.length} chars selected',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'monospace',
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+
+                    // Copy button
+                    Material(
+                      color: AppColors.primary,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: () => _copySelection(selectedText),
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(LucideIcons.copy, size: 13, color: Colors.white),
+                              SizedBox(width: 4),
+                              Text(
+                                'Copy',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+
+                    // Line button
+                    Material(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: _selectCurrentLine,
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                          child: Text(
+                            'Line',
+                            style: TextStyle(
+                              color: Color(0xFF94A3B8),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+
+                    // All button
+                    Material(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: _selectAll,
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                          child: Text(
+                            'All',
+                            style: TextStyle(
+                              color: Color(0xFF94A3B8),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+
+                    // Dismiss button
+                    Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: () => widget.tab.controller.clearSelection(),
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.all(5),
+                          child: Icon(LucideIcons.x, size: 15, color: Color(0xFF94A3B8)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
 
         // Floating "Scroll to Bottom" indicator pill when scrolled back in history
         if (_isScrolledUp)

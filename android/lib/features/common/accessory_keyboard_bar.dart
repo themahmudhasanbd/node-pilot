@@ -23,6 +23,8 @@ class AccessoryKeyboardBar extends StatefulWidget {
     this.onToggleKeyboard,
     this.showFnRow = false,
     this.onToggleFnRow,
+    this.selectModeActive = false,
+    this.onToggleSelectMode,
   });
 
   final ValueChanged<String> onSendText;
@@ -41,6 +43,8 @@ class AccessoryKeyboardBar extends StatefulWidget {
 
   final bool showFnRow;
   final VoidCallback? onToggleFnRow;
+  final bool selectModeActive;
+  final VoidCallback? onToggleSelectMode;
 
   @override
   State<AccessoryKeyboardBar> createState() => _AccessoryKeyboardBarState();
@@ -217,6 +221,17 @@ class _AccessoryKeyboardBarState extends State<AccessoryKeyboardBar> {
                   _KeyBtn(label: 'DEL', onTap: () => widget.onSendSpecial('\x1b[3~')),
 
                   const _VDivider(),
+
+                  // Text Selection Mode Toggle
+                  if (widget.onToggleSelectMode != null) ...[
+                    _KeyToggleBtn(
+                      label: 'SEL',
+                      active: widget.selectModeActive,
+                      icon: LucideIcons.mousePointerClick,
+                      onTap: widget.onToggleSelectMode!,
+                    ),
+                    const _VDivider(),
+                  ],
 
                   // Paste & Keyboard
                   _KeyIconBtn(
