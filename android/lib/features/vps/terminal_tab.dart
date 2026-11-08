@@ -19,6 +19,7 @@ class TerminalTabItem {
     required this.terminal,
     required this.controller,
     required this.focusNode,
+    required this.scrollController,
   });
 
   final String id;
@@ -26,6 +27,7 @@ class TerminalTabItem {
   final Terminal terminal;
   final TerminalController controller;
   final FocusNode focusNode;
+  final ScrollController scrollController;
   SSHSession? session;
   StreamSubscription<Uint8List>? outSub;
   StreamSubscription<Uint8List>? errSub;
@@ -72,12 +74,13 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tabTitle = title ?? '$_tabCounter. shell';
     final controller = TerminalController();
     final focusNode = FocusNode();
+    final scrollController = ScrollController();
 
     late final Terminal terminal;
     late final TerminalTabItem tabItem;
 
     terminal = Terminal(
-      maxLines: 3000,
+      maxLines: 5000,
       onOutput: (data) {
         if (!mounted || tabItem.session == null) return;
         if (_ctrlActive && data.length == 1) {
@@ -100,6 +103,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       terminal: terminal,
       controller: controller,
       focusNode: focusNode,
+      scrollController: scrollController,
     );
 
     setState(() {
@@ -164,7 +168,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       Future.delayed(const Duration(milliseconds: 350), () {
         if (!mounted || tab.session == null) return;
         final cleanId = tab.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-        final tmuxCmd = 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s "rvps_${widget.profile.id}_$cleanId"; else exec bash; fi\n';
+        final tmuxCmd = 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s "rvps_${widget.profile.id}_$cleanId" \\; set -g mouse on \\; set -g history-limit 50000; else exec bash; fi\n';
         tab.session?.write(utf8.encode(tmuxCmd));
       });
 
@@ -194,6 +198,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     tab.session?.close();
     tab.focusNode.dispose();
     tab.controller.dispose();
+    tab.scrollController.dispose();
 
     setState(() {
       _tabs.removeAt(index);
@@ -916,6 +921,38 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
+  void _scrollPageUp() {
+    final tab = _activeTab;
+    if (tab == null) return;
+    if (tab.terminal.isUsingAltBuffer) {
+      tab.session?.write(utf8.encode('\x1b[5~'));
+    } else if (tab.scrollController.hasClients) {
+      final pos = tab.scrollController.position;
+      final pageHeight = pos.viewportDimension * 0.8;
+      tab.scrollController.animateTo(
+        (pos.pixels - pageHeight).clamp(pos.minScrollExtent, pos.maxScrollExtent),
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  void _scrollPageDown() {
+    final tab = _activeTab;
+    if (tab == null) return;
+    if (tab.terminal.isUsingAltBuffer) {
+      tab.session?.write(utf8.encode('\x1b[6~'));
+    } else if (tab.scrollController.hasClients) {
+      final pos = tab.scrollController.position;
+      final pageHeight = pos.viewportDimension * 0.8;
+      tab.scrollController.animateTo(
+        (pos.pixels + pageHeight).clamp(pos.minScrollExtent, pos.maxScrollExtent),
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
   @override
   void dispose() {
     ref.read(notificationServiceProvider).cancelTerminalNotification(widget.profile.id.hashCode);
@@ -925,6 +962,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       tab.session?.close();
       tab.focusNode.dispose();
       tab.controller.dispose();
+      tab.scrollController.dispose();
     }
     super.dispose();
   }
@@ -1051,6 +1089,24 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                         icon: Icon(LucideIcons.search, size: 15, color: AppColors.textSecondaryOf(context)),
                         tooltip: 'Search scrollback',
                         onPressed: _showSearchDialog,
+                      ),
+                      const SizedBox(width: 4),
+                      // Scroll Page Up
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.chevronUp, size: 16, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Scroll Up (PgUp)',
+                        onPressed: _scrollPageUp,
+                      ),
+                      const SizedBox(width: 4),
+                      // Scroll Page Down
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.chevronDown, size: 16, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Scroll Down (PgDn)',
+                        onPressed: _scrollPageDown,
                       ),
                       const SizedBox(width: 4),
                       // Sysadmin Snippets
@@ -1242,10 +1298,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // Direct TerminalView with built-in onKeyEvent (No duplicate Focus wrapper, eliminating focus loops/hangs!)
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    // Direct native scrollable TerminalView without any touch-hijacking ScaleGestureDetector!
-    return TerminalView(
+    // Direct native scrollable TerminalView with scrollController and gesture wrapper
+    final terminalWidget = TerminalView(
       tab.terminal,
       controller: tab.controller,
+      scrollController: tab.scrollController,
       autofocus: false,
       focusNode: tab.focusNode,
       onTapUp: (details, cell) {
@@ -1295,6 +1352,180 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       padding: const EdgeInsets.all(10),
       hardwareKeyboardOnly: false,
       keyboardType: TextInputType.text,
+    );
+
+    return _TerminalScrollGestureWrapper(
+      tab: tab,
+      fontSize: _fontSize,
+      child: terminalWidget,
+    );
+  }
+}
+
+class _TerminalScrollGestureWrapper extends StatefulWidget {
+  const _TerminalScrollGestureWrapper({
+    required this.tab,
+    required this.fontSize,
+    required this.child,
+  });
+
+  final TerminalTabItem tab;
+  final double fontSize;
+  final Widget child;
+
+  @override
+  State<_TerminalScrollGestureWrapper> createState() =>
+      _TerminalScrollGestureWrapperState();
+}
+
+class _TerminalScrollGestureWrapperState
+    extends State<_TerminalScrollGestureWrapper> {
+  double _accumulatedDelta = 0.0;
+  bool _isScrolledUp = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.tab.scrollController.addListener(_onScrollUpdated);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TerminalScrollGestureWrapper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab.scrollController != widget.tab.scrollController) {
+      oldWidget.tab.scrollController.removeListener(_onScrollUpdated);
+      widget.tab.scrollController.addListener(_onScrollUpdated);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.tab.scrollController.removeListener(_onScrollUpdated);
+    super.dispose();
+  }
+
+  void _onScrollUpdated() {
+    if (!mounted) return;
+    if (widget.tab.scrollController.hasClients) {
+      final pos = widget.tab.scrollController.position;
+      final scrolledUp = pos.pixels < (pos.maxScrollExtent - 40);
+      if (scrolledUp != _isScrolledUp) {
+        setState(() => _isScrolledUp = scrolledUp);
+      }
+    }
+  }
+
+  void _scrollToBottom() {
+    if (widget.tab.scrollController.hasClients) {
+      final pos = widget.tab.scrollController.position;
+      widget.tab.scrollController.animateTo(
+        pos.maxScrollExtent,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    }
+    if (widget.tab.terminal.isUsingAltBuffer) {
+      widget.tab.session?.write(utf8.encode('q'));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) {
+            _accumulatedDelta = 0.0;
+          },
+          onPointerMove: (event) {
+            final deltaY = event.localDelta.dy;
+            if (deltaY.abs() < 0.2) return;
+
+            final lineHeight = widget.fontSize * 1.35;
+            final isAlt = widget.tab.terminal.isUsingAltBuffer;
+
+            if (isAlt) {
+              // Alt buffer (tmux, vim, less, htop)
+              _accumulatedDelta += deltaY;
+              final lines = (_accumulatedDelta / lineHeight).toInt();
+              if (lines != 0) {
+                _accumulatedDelta -= (lines * lineHeight);
+                final up = lines > 0;
+                for (int i = 0; i < lines.abs(); i++) {
+                  final handled = widget.tab.terminal.mouseInput(
+                    up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
+                    TerminalMouseButtonState.down,
+                    const CellOffset(0, 0),
+                  );
+                  if (!handled) {
+                    widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
+                  }
+                }
+              }
+            } else {
+              // Normal terminal scrollback buffer
+              if (widget.tab.scrollController.hasClients) {
+                final pos = widget.tab.scrollController.position;
+                final newOffset = (pos.pixels - deltaY).clamp(
+                  pos.minScrollExtent,
+                  pos.maxScrollExtent,
+                );
+                if (newOffset != pos.pixels) {
+                  widget.tab.scrollController.jumpTo(newOffset);
+                }
+              }
+            }
+          },
+          child: widget.child,
+        ),
+
+        // Floating "Scroll to Bottom" indicator pill when scrolled back in history
+        if (_isScrolledUp)
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: Material(
+              color: Colors.transparent,
+              elevation: 6,
+              borderRadius: BorderRadius.circular(20),
+              child: InkWell(
+                onTap: _scrollToBottom,
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.4),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(LucideIcons.arrowDown, size: 14, color: Colors.white),
+                      SizedBox(width: 6),
+                      Text(
+                        'Bottom',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
