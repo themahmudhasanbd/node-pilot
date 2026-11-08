@@ -149,9 +149,10 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
               _remoteWidth = update.frameBufferWidth;
               _remoteHeight = update.frameBufferHeight;
 
-              if (_frameBuffer.isNone()) {
+              final requiredBytes = update.frameBufferHeight * update.frameBufferWidth * 4;
+              if (_frameBuffer.isNone() || _frameBuffer.toNullable()?.lengthInBytes != requiredBytes) {
                 _frameBuffer = some(
-                  ByteData(update.frameBufferHeight * update.frameBufferWidth * 4),
+                  ByteData(requiredBytes),
                 );
                 _cursorX = _remoteWidth / 2;
                 _cursorY = _remoteHeight / 2;
@@ -513,8 +514,26 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         _longPressTimer?.cancel();
       }
 
+      if (_currentMode == VncInteractionMode.panZoom) {
+        // Safe navigation mode: touches pan freely via InteractiveViewer
+        return;
+      }
+
       if (_currentMode == VncInteractionMode.touch) {
-        if (dist > 14 || _isSingleFingerDragging) {
+        if (_isDragLocked || _isSingleFingerDragging) {
+          _isSingleFingerDragging = true;
+          final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
+          if (remotePos != null) {
+            _cursorX = remotePos.dx;
+            _cursorY = remotePos.dy;
+            sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: true);
+          }
+        } else if (currentZoomScale > 1.08 && dist > 14) {
+          // Pan display when zoomed in
+          final matrix = _transformationController.value.clone();
+          matrix.translate(event.localDelta.dx, event.localDelta.dy);
+          _transformationController.value = matrix;
+        } else if (dist > 22) {
           _isSingleFingerDragging = true;
           final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
           if (remotePos != null) {
@@ -540,6 +559,11 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         if (event.localDelta.dy.abs() > 4) {
           sendScroll(up: event.localDelta.dy < 0);
         }
+      } else if (_currentMode == VncInteractionMode.touch) {
+        // Two-finger drag always pans the viewport smoothly
+        final matrix = _transformationController.value.clone();
+        matrix.translate(event.localDelta.dx, event.localDelta.dy);
+        _transformationController.value = matrix;
       }
     }
   }
@@ -648,25 +672,74 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           ),
         );
 
-        return Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: (e) => _handlePointerDown(e, canvasSize, viewportSize),
-          onPointerMove: (e) => _handlePointerMove(e, canvasSize, viewportSize),
-          onPointerUp: (e) => _handlePointerUp(e, canvasSize, viewportSize),
-          onPointerCancel: _handlePointerCancel,
-          child: InteractiveViewer(
-            transformationController: _transformationController,
-            minScale: 0.8,
-            maxScale: 8.0,
-            panEnabled: true,
-            scaleEnabled: true,
-            boundaryMargin: const EdgeInsets.all(250),
-            child: SizedBox(
-              width: screenWidth,
-              height: screenHeight,
-              child: canvasWidget,
+        return Stack(
+          children: [
+            Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (e) => _handlePointerDown(e, canvasSize, viewportSize),
+              onPointerMove: (e) => _handlePointerMove(e, canvasSize, viewportSize),
+              onPointerUp: (e) => _handlePointerUp(e, canvasSize, viewportSize),
+              onPointerCancel: _handlePointerCancel,
+              child: InteractiveViewer(
+                transformationController: _transformationController,
+                minScale: 0.8,
+                maxScale: 8.0,
+                panEnabled: true,
+                scaleEnabled: true,
+                boundaryMargin: const EdgeInsets.all(400),
+                child: SizedBox(
+                  width: screenWidth,
+                  height: screenHeight,
+                  child: canvasWidget,
+                ),
+              ),
             ),
-          ),
+
+            // ── Right-Side Manual Touch Scrollbar ──
+            Positioned(
+              right: 0,
+              top: 80,
+              bottom: 120,
+              width: 30,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onVerticalDragUpdate: (details) {
+                  if (details.delta.dy.abs() < 1.0) return;
+                  final up = details.delta.dy < 0;
+                  sendScroll(up: up);
+                },
+                child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.85),
+                    borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
+                    border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.4), width: 0.8),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: Icon(Icons.arrow_drop_up, size: 18, color: Color(0xFF94A3B8)),
+                      ),
+                      Container(
+                        width: 4,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF6366F1),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 6),
+                        child: Icon(Icons.arrow_drop_down, size: 18, color: Color(0xFF94A3B8)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         );
       },
     );

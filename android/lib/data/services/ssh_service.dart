@@ -265,14 +265,21 @@ class SshService {
 
   Future<List<Pm2Process>> fetchPm2Processes(ServerProfile profile) async {
     try {
+      const pm2Cmd = r'''
+export PATH=$PATH:/usr/local/bin:/usr/bin:~/.nvm/versions/node/$(ls ~/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:~/.bun/bin:~/.fnm/current/bin:~/.nvm/current/bin;
+pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist || npx --no-install pm2 jlist 2>/dev/null
+''';
       final res = await exec(
         profile,
-        'pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist',
+        pm2Cmd,
         timeout: const Duration(seconds: 15),
       );
       final raw = res.stdout.trim();
-      if (raw.isEmpty || !raw.startsWith('[')) return [];
-      final decoded = jsonDecode(raw);
+      final start = raw.indexOf('[');
+      final end = raw.lastIndexOf(']');
+      if (start == -1 || end == -1 || end <= start) return [];
+      final jsonStr = raw.substring(start, end + 1);
+      final decoded = jsonDecode(jsonStr);
       if (decoded is! List) return [];
       return decoded.map((e) => Pm2Process.fromJson(e as Map<String, dynamic>)).toList();
     } catch (_) {
@@ -281,14 +288,16 @@ class SshService {
   }
 
   Future<SshResult> pm2Action(ServerProfile profile, String action, String target) async {
-    return exec(profile, 'pm2 $action $target 2>&1', timeout: const Duration(seconds: 25));
+    const prefix = r'export PATH=$PATH:/usr/local/bin:/usr/bin:~/.nvm/versions/node/$(ls ~/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:~/.bun/bin; ';
+    return exec(profile, '$prefix pm2 $action $target 2>&1', timeout: const Duration(seconds: 25));
   }
 
   Future<String> fetchPm2Logs(ServerProfile profile, String target, {int lines = 50}) async {
     try {
+      const prefix = r'export PATH=$PATH:/usr/local/bin:/usr/bin:~/.nvm/versions/node/$(ls ~/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:~/.bun/bin; ';
       final res = await exec(
         profile,
-        'pm2 logs $target --lines $lines --nostream 2>&1',
+        '$prefix pm2 logs $target --lines $lines --nostream 2>&1',
         timeout: const Duration(seconds: 15),
       );
       return res.stdout.trim().isEmpty ? res.stderr.trim() : res.stdout.trim();

@@ -1237,8 +1237,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   void _scrollPageUp() {
     final tab = _activeTab;
     if (tab == null) return;
-    if (tab.terminal.isUsingAltBuffer) {
-      tab.session?.write(utf8.encode('\x1b[5~'));
+    final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
+    if (!hasLocal || tab.terminal.isUsingAltBuffer || tab.terminal.mouseMode != MouseMode.none) {
+      final handled = tab.terminal.mouseInput(
+        TerminalMouseButton.wheelUp,
+        TerminalMouseButtonState.down,
+        const CellOffset(0, 0),
+      );
+      if (!handled) {
+        tab.session?.write(utf8.encode('\x1b[5~'));
+      }
     } else if (tab.scrollController.hasClients) {
       final pos = tab.scrollController.position;
       final pageHeight = pos.viewportDimension * 0.8;
@@ -1253,8 +1261,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   void _scrollPageDown() {
     final tab = _activeTab;
     if (tab == null) return;
-    if (tab.terminal.isUsingAltBuffer) {
-      tab.session?.write(utf8.encode('\x1b[6~'));
+    final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
+    if (!hasLocal || tab.terminal.isUsingAltBuffer || tab.terminal.mouseMode != MouseMode.none) {
+      final handled = tab.terminal.mouseInput(
+        TerminalMouseButton.wheelDown,
+        TerminalMouseButtonState.down,
+        const CellOffset(0, 0),
+      );
+      if (!handled) {
+        tab.session?.write(utf8.encode('\x1b[6~'));
+      }
     } else if (tab.scrollController.hasClients) {
       final pos = tab.scrollController.position;
       final pageHeight = pos.viewportDimension * 0.8;
@@ -2060,19 +2076,23 @@ class _TerminalScrollGestureWrapperState
 
             final lineHeight = widget.fontSize * 1.25;
             final isAlt = widget.tab.terminal.isUsingAltBuffer;
+            final hasLocal = widget.tab.scrollController.hasClients &&
+                widget.tab.scrollController.position.maxScrollExtent > 0;
+            final isMouseTracking = widget.tab.terminal.mouseMode != MouseMode.none || isAlt;
 
-            if (isAlt) {
-              // Alt buffer (tmux, vim, less, htop)
+            if (isMouseTracking || !hasLocal) {
+              // Mouse tracking (tmux, vim, less, htop) or full-screen session with zero local lines
               _accumulatedDelta += deltaY;
               final lines = (_accumulatedDelta / lineHeight).toInt();
               if (lines != 0) {
                 _accumulatedDelta -= (lines * lineHeight);
                 final up = lines > 0;
+                final cell = _cellFromLocalOffset(event.localPosition);
                 for (int i = 0; i < lines.abs(); i++) {
                   final handled = widget.tab.terminal.mouseInput(
                     up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
                     TerminalMouseButtonState.down,
-                    const CellOffset(0, 0),
+                    cell,
                   );
                   if (!handled) {
                     widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
@@ -2081,15 +2101,13 @@ class _TerminalScrollGestureWrapperState
               }
             } else {
               // Normal terminal scrollback buffer
-              if (widget.tab.scrollController.hasClients) {
-                final pos = widget.tab.scrollController.position;
-                final newOffset = (pos.pixels - deltaY).clamp(
-                  pos.minScrollExtent,
-                  pos.maxScrollExtent,
-                );
-                if (newOffset != pos.pixels) {
-                  widget.tab.scrollController.jumpTo(newOffset);
-                }
+              final pos = widget.tab.scrollController.position;
+              final newOffset = (pos.pixels - deltaY).clamp(
+                pos.minScrollExtent,
+                pos.maxScrollExtent,
+              );
+              if (newOffset != pos.pixels) {
+                widget.tab.scrollController.jumpTo(newOffset);
               }
             }
           },
@@ -2293,6 +2311,60 @@ class _TerminalScrollGestureWrapperState
               ),
             ),
           ),
+
+        // ── Right-Side Fast Scroll Touch Strip ──
+        Positioned(
+          right: 0,
+          top: 60,
+          bottom: 60,
+          width: 22,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onVerticalDragUpdate: (details) {
+              final dy = details.delta.dy;
+              if (dy.abs() < 1) return;
+              final up = dy < 0; // drag up -> scroll down, drag down -> scroll up
+              final hasLocal = widget.tab.scrollController.hasClients &&
+                  widget.tab.scrollController.position.maxScrollExtent > 0;
+              final isMouseTracking = widget.tab.terminal.mouseMode != MouseMode.none || widget.tab.terminal.isUsingAltBuffer;
+
+              if (isMouseTracking || !hasLocal) {
+                final cell = const CellOffset(0, 0);
+                for (int i = 0; i < (dy.abs() / 4).clamp(1, 4).toInt(); i++) {
+                  final handled = widget.tab.terminal.mouseInput(
+                    up ? TerminalMouseButton.wheelDown : TerminalMouseButton.wheelUp,
+                    TerminalMouseButtonState.down,
+                    cell,
+                  );
+                  if (!handled) {
+                    widget.tab.session?.write(utf8.encode(up ? '\x1b[6~' : '\x1b[5~'));
+                  }
+                }
+              } else {
+                final pos = widget.tab.scrollController.position;
+                final newOffset = (pos.pixels + dy * 3).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+                widget.tab.scrollController.jumpTo(newOffset);
+              }
+            },
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.03),
+                borderRadius: const BorderRadius.horizontal(left: Radius.circular(8)),
+              ),
+              child: Center(
+                child: Container(
+                  width: 4,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }

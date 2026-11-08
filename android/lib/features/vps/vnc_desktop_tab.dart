@@ -326,7 +326,6 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
   Future<void> _applyRemoteResolution(int width, int height) async {
     final w = (width ~/ 2) * 2;
     final h = (height ~/ 2) * 2;
-    final displayNum = _activePort - 5900;
 
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -349,20 +348,26 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     try {
       final ssh = ref.read(sshServiceProvider);
       final cmd = '''
-export DISPLAY=:$displayNum
+DISP=\$(ps -eo args | grep -E "(Xtigervnc|Xvnc)\\s+:[0-9]+" | grep -oE ":[0-9]+" | head -n 1)
+[ -z "\$DISP" ] && DISP=":1"
+export DISPLAY="\$DISP"
+OUT=\$(xrandr 2>/dev/null | grep " connected" | awk '{print \$1}' | head -n 1)
+[ -z "\$OUT" ] && OUT="VNC-0"
 if xrandr 2>/dev/null | grep -q "${w}x$h"; then
-    xrandr -s "${w}x$h" 2>/dev/null || xrandr --output VNC-0 --mode "${w}x$h" 2>/dev/null
+    xrandr -s "${w}x$h" 2>/dev/null || xrandr --output "\$OUT" --mode "${w}x$h" 2>/dev/null
 else
     MODELINE=\$(cvt $w $h 60 2>/dev/null | grep Modeline | sed 's/Modeline //')
     if [ -n "\$MODELINE" ]; then
         xrandr --newmode \$MODELINE 2>/dev/null || true
         MODENAME=\$(echo "\$MODELINE" | awk '{print \$1}' | tr -d '"')
-        xrandr --addmode VNC-0 "\$MODENAME" 2>/dev/null || true
-        xrandr -s "\$MODENAME" 2>/dev/null || xrandr --output VNC-0 --mode "\$MODENAME" 2>/dev/null
+        xrandr --addmode "\$OUT" "\$MODENAME" 2>/dev/null || true
+        xrandr -s "\$MODENAME" 2>/dev/null || xrandr --output "\$OUT" --mode "\$MODENAME" 2>/dev/null
     fi
 fi
 ''';
       await ssh.exec(widget.profile, cmd);
+      await Future.delayed(const Duration(milliseconds: 600));
+      _canvasKey.currentState?.resetZoom();
       if (mounted) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1237,7 +1242,7 @@ fi
               interactionMode: _interactionMode,
               displayFit: _displayFit,
               mouseSensitivity: _mouseSensitivity,
-              onCanvasTap: _openSoftKeyboard,
+              onCanvasTap: null,
               onError: (err) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -1617,7 +1622,195 @@ fi
               onToggleKeyboard: _toggleSoftKeyboard,
             ),
           ),
+
+        // ── Fixed Bottom Mouse Button Bar ──
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: keyboardHeight > 0
+              ? keyboardHeight + (_showAccessoryBar ? 84 : 0)
+              : 0,
+          child: Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: const Color(0xFF090D16).withValues(alpha: 0.96),
+              border: Border(top: BorderSide(color: AppColors.borderOf(context), width: 0.8)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  blurRadius: 10,
+                  offset: const Offset(0, -2),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _MouseBarBtn(
+                  label: 'Left',
+                  icon: LucideIcons.mouse,
+                  onTap: () => _canvasKey.currentState?.sendClick(),
+                  onLongPress: () => _canvasKey.currentState?.sendClick(doubleClick: true),
+                ),
+                _MouseBarBtn(
+                  label: 'Right',
+                  icon: LucideIcons.mousePointerClick,
+                  onTap: () => _canvasKey.currentState?.sendClick(rightClick: true),
+                ),
+                _MouseBarBtn(
+                  label: 'Mid',
+                  onTap: () => _canvasKey.currentState?.sendClick(middleClick: true),
+                ),
+                _MouseBarBtn(
+                  label: '2x',
+                  onTap: () => _canvasKey.currentState?.sendClick(doubleClick: true),
+                ),
+                _MouseBarBtn(
+                  label: 'Lock',
+                  icon: LucideIcons.lock,
+                  active: _canvasKey.currentState?.isDragLocked ?? false,
+                  onTap: () {
+                    _canvasKey.currentState?.toggleDragLock();
+                    setState(() {});
+                  },
+                ),
+                _MouseBarBtn(
+                  label: '▲',
+                  onTap: () => _canvasKey.currentState?.sendScroll(up: true),
+                ),
+                _MouseBarBtn(
+                  label: '▼',
+                  onTap: () => _canvasKey.currentState?.sendScroll(up: false),
+                ),
+                // Mode Toggle (Touch / Trackpad / Pan)
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      if (_interactionMode == VncInteractionMode.touch) {
+                        _interactionMode = VncInteractionMode.trackpad;
+                      } else if (_interactionMode == VncInteractionMode.trackpad) {
+                        _interactionMode = VncInteractionMode.panZoom;
+                      } else {
+                        _interactionMode = VncInteractionMode.touch;
+                      }
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.6), width: 0.8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _interactionMode == VncInteractionMode.touch
+                              ? LucideIcons.hand
+                              : _interactionMode == VncInteractionMode.trackpad
+                                  ? LucideIcons.mousePointer
+                                  : LucideIcons.zoomIn,
+                          size: 12,
+                          color: AppColors.primary,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          _interactionMode == VncInteractionMode.touch
+                              ? 'Touch'
+                              : _interactionMode == VncInteractionMode.trackpad
+                                  ? 'Mouse'
+                                  : 'Pan',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                // Keyboard Toggle
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    LucideIcons.keyboard,
+                    size: 16,
+                    color: _hiddenInputFocusNode.hasFocus ? AppColors.primary : AppColors.textSecondary,
+                  ),
+                  tooltip: 'Toggle Soft Keyboard',
+                  onPressed: _toggleSoftKeyboard,
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
+    );
+  }
+}
+
+class _MouseBarBtn extends StatelessWidget {
+  const _MouseBarBtn({
+    required this.label,
+    this.icon,
+    this.active = false,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  final String label;
+  final IconData? icon;
+  final bool active;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      onLongPress: onLongPress != null
+          ? () {
+              HapticFeedback.mediumImpact();
+              onLongPress!();
+            }
+          : null,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? AppColors.primary : const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: active ? AppColors.primary : const Color(0xFF334155),
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 12, color: active ? Colors.white : const Color(0xFF94A3B8)),
+              const SizedBox(width: 3),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: active ? Colors.white : const Color(0xFFE2E8F0),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

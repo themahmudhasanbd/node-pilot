@@ -11,6 +11,8 @@ import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
 import '../../data/services/sftp_service.dart';
 
+enum FileSortBy { name, size, date }
+
 class FileManagerTab extends ConsumerStatefulWidget {
   const FileManagerTab({super.key, required this.profile});
   final ServerProfile profile;
@@ -29,10 +31,13 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
   bool _busy = false;
   String? _busyLabel;
 
-  // Search/Filter
+  // Search, Filter & Sort
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   bool _showSearch = false;
+  FileSortBy _sortBy = FileSortBy.name;
+  bool _sortAscending = true;
+  bool _showHiddenFiles = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -83,6 +88,18 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
     _load();
   }
 
+  void _navigateTo(String path) {
+    if (path == _cwd) return;
+    _history.add(_cwd);
+    setState(() {
+      _cwd = path;
+      _searchQuery = '';
+      _searchController.clear();
+      _showSearch = false;
+    });
+    _load();
+  }
+
   void _goUp() {
     if (_cwd == '/') return;
     _history.add(_cwd);
@@ -107,9 +124,66 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
     _load();
   }
 
+  Future<void> _showDirectPathDialog() async {
+    final ctl = TextEditingController(text: _cwd);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.cardOf(context),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Go to Directory',
+          style: TextStyle(
+            color: AppColors.textPrimaryOf(context),
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          decoration: const InputDecoration(
+            hintText: '/var/www or /etc/nginx',
+            prefixIcon: Icon(LucideIcons.folder, size: 18),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Go'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && ctl.text.trim().isNotEmpty) {
+      final target = ctl.text.trim();
+      _navigateTo(target.startsWith('/') ? target : '/$target');
+    }
+  }
+
+  bool _isImageFile(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.bmp') ||
+        lower.endsWith('.ico');
+  }
+
   // ── File Viewer & Editor ──
   Future<void> _openFileEditor(RemoteEntry e) async {
     if (e.isDir) return;
+
+    if (_isImageFile(e.name)) {
+      await _openImageViewer(e);
+      return;
+    }
 
     // Check size limit (2MB)
     if ((e.size ?? 0) > 2 * 1024 * 1024) {
@@ -159,6 +233,57 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Cannot read file: $err'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _openImageViewer(RemoteEntry e) async {
+    if ((e.size ?? 0) > 15 * 1024 * 1024) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${e.name} is larger than 15MB. Please download directly.'),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Loading image ${e.name}…';
+    });
+
+    try {
+      final bytes = await ref.read(sftpServiceProvider).readFile(widget.profile, e.fullPath);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _busyLabel = null;
+      });
+
+      await showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => _ImageViewerSheet(
+          profile: widget.profile,
+          entry: e,
+          bytes: bytes,
+          onDownload: () => _downloadFile(e),
+        ),
+      );
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyLabel = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cannot load image: $err'),
             backgroundColor: AppColors.danger,
           ),
         );
@@ -518,9 +643,15 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
               Divider(height: 1, color: AppColors.borderOf(context)),
               if (!e.isDir) ...[
                 ListTile(
-                  leading: const Icon(LucideIcons.fileCode, size: 20, color: AppColors.primary),
-                  title: const Text('View / Edit File'),
-                  subtitle: const Text('Open in built-in code & text editor'),
+                  leading: Icon(
+                    _isImageFile(e.name) ? LucideIcons.image : LucideIcons.fileCode,
+                    size: 20,
+                    color: AppColors.primary,
+                  ),
+                  title: Text(_isImageFile(e.name) ? 'Preview Image' : 'View / Edit File'),
+                  subtitle: Text(_isImageFile(e.name)
+                      ? 'Open in built-in image previewer'
+                      : 'Open in built-in code & text editor'),
                   onTap: () {
                     Navigator.pop(ctx);
                     _openFileEditor(e);
@@ -578,17 +709,112 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
+  Widget _buildBreadcrumbs(BuildContext context) {
+    final border = AppColors.borderOf(context);
+    final segments = _cwd.split('/').where((s) => s.isNotEmpty).toList();
+
+    return Container(
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: AppColors.cardOf(context).withValues(alpha: 0.6),
+        border: Border(bottom: BorderSide(color: border, width: 1)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: segments.length + 1,
+              separatorBuilder: (_, _) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Icon(
+                  LucideIcons.chevronRight,
+                  size: 13,
+                  color: AppColors.textMutedOf(context),
+                ),
+              ),
+              itemBuilder: (ctx, idx) {
+                if (idx == 0) {
+                  final isCurrent = segments.isEmpty;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: isCurrent ? null : () => _navigateTo('/'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            LucideIcons.hardDrive,
+                            size: 14,
+                            color: isCurrent ? AppColors.primary : AppColors.textSecondaryOf(context),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'root',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                              color: isCurrent ? AppColors.primary : AppColors.textSecondaryOf(context),
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                final segIndex = idx - 1;
+                final segName = segments[segIndex];
+                final segPath = '/${segments.sublist(0, segIndex + 1).join('/')}';
+                final isCurrent = segIndex == segments.length - 1;
+
+                return InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: isCurrent ? null : () => _navigateTo(segPath),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Center(
+                      child: Text(
+                        segName,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                          color: isCurrent ? AppColors.primary : AppColors.textSecondaryOf(context),
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          IconButton(
+            icon: const Icon(LucideIcons.terminal, size: 14),
+            tooltip: 'Go to path',
+            onPressed: _showDirectPathDialog,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final bg = AppColors.bgOf(context);
     final surface = AppColors.surfaceOf(context);
-    final border = AppColors.borderOf(context);
 
     return Scaffold(
       backgroundColor: bg,
       appBar: PreferredSize(
-        preferredSize: Size.fromHeight(_showSearch ? 98 : 52),
+        preferredSize: Size.fromHeight((_showSearch ? 98 : 52) + 38),
         child: SafeArea(
           child: Container(
             color: surface,
@@ -598,7 +824,7 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
                 // Path & Action Row
                 Container(
                   height: 52,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: Row(
                     children: [
                       IconButton(
@@ -613,13 +839,13 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
                       ),
                       Expanded(
                         child: Text(
-                          _cwd,
+                          _cwd == '/' ? '/' : _cwd.split('/').last,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
                             color: AppColors.textPrimaryOf(context),
                           ),
                         ),
@@ -628,6 +854,7 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
                         icon: Icon(
                           _showSearch ? LucideIcons.searchX : LucideIcons.search,
                           size: 18,
+                          color: _showSearch ? AppColors.primary : null,
                         ),
                         onPressed: () {
                           setState(() {
@@ -639,6 +866,136 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
                           });
                         },
                         tooltip: 'Filter Files',
+                      ),
+                      // Sorting & Options Menu
+                      PopupMenuButton<String>(
+                        icon: Icon(
+                          LucideIcons.arrowUpDown,
+                          size: 18,
+                          color: (_showHiddenFiles || _sortBy != FileSortBy.name || !_sortAscending)
+                              ? AppColors.primary
+                              : null,
+                        ),
+                        tooltip: 'Sort & Filter',
+                        onSelected: (val) {
+                          setState(() {
+                            if (val == 'toggle_hidden') {
+                              _showHiddenFiles = !_showHiddenFiles;
+                            } else if (val == 'sort_name') {
+                              if (_sortBy == FileSortBy.name) {
+                                _sortAscending = !_sortAscending;
+                              } else {
+                                _sortBy = FileSortBy.name;
+                                _sortAscending = true;
+                              }
+                            } else if (val == 'sort_size') {
+                              if (_sortBy == FileSortBy.size) {
+                                _sortAscending = !_sortAscending;
+                              } else {
+                                _sortBy = FileSortBy.size;
+                                _sortAscending = true;
+                              }
+                            } else if (val == 'sort_date') {
+                              if (_sortBy == FileSortBy.date) {
+                                _sortAscending = !_sortAscending;
+                              } else {
+                                _sortBy = FileSortBy.date;
+                                _sortAscending = false;
+                              }
+                            }
+                          });
+                        },
+                        itemBuilder: (ctx) => [
+                          PopupMenuItem(
+                            value: 'toggle_hidden',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _showHiddenFiles ? LucideIcons.eyeOff : LucideIcons.eye,
+                                  size: 16,
+                                  color: _showHiddenFiles ? AppColors.primary : null,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  _showHiddenFiles ? 'Hide Dotfiles' : 'Show Hidden Files',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: _showHiddenFiles ? FontWeight.w600 : FontWeight.normal,
+                                    color: _showHiddenFiles ? AppColors.primary : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: 'sort_name',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _sortBy == FileSortBy.name
+                                      ? (_sortAscending ? LucideIcons.arrowDownAZ : LucideIcons.arrowUpZA)
+                                      : LucideIcons.type,
+                                  size: 16,
+                                  color: _sortBy == FileSortBy.name ? AppColors.primary : null,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Name ${_sortBy == FileSortBy.name ? (_sortAscending ? '(A-Z)' : '(Z-A)') : ''}',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: _sortBy == FileSortBy.name ? FontWeight.w600 : FontWeight.normal,
+                                    color: _sortBy == FileSortBy.name ? AppColors.primary : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'sort_size',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _sortBy == FileSortBy.size
+                                      ? (_sortAscending ? LucideIcons.arrowDown01 : LucideIcons.arrowUp10)
+                                      : LucideIcons.database,
+                                  size: 16,
+                                  color: _sortBy == FileSortBy.size ? AppColors.primary : null,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Size ${_sortBy == FileSortBy.size ? (_sortAscending ? '(Smallest)' : '(Largest)') : ''}',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: _sortBy == FileSortBy.size ? FontWeight.w600 : FontWeight.normal,
+                                    color: _sortBy == FileSortBy.size ? AppColors.primary : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'sort_date',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  LucideIcons.calendar,
+                                  size: 16,
+                                  color: _sortBy == FileSortBy.date ? AppColors.primary : null,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Date ${_sortBy == FileSortBy.date ? (_sortAscending ? '(Oldest)' : '(Newest)') : ''}',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: _sortBy == FileSortBy.date ? FontWeight.w600 : FontWeight.normal,
+                                    color: _sortBy == FileSortBy.date ? AppColors.primary : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                       IconButton(
                         icon: const Icon(LucideIcons.folderPlus, size: 18),
@@ -684,7 +1041,9 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
                       ),
                     ),
                   ),
-                Divider(height: 1, color: border),
+
+                // Breadcrumbs Bar
+                _buildBreadcrumbs(context),
               ],
             ),
           ),
@@ -756,11 +1115,39 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
     }
 
     final rawEntries = _entries ?? [];
-    final entries = _searchQuery.isEmpty
-        ? rawEntries
-        : rawEntries.where((e) => e.name.toLowerCase().contains(_searchQuery)).toList();
+    var filtered = rawEntries;
+    if (!_showHiddenFiles) {
+      filtered = filtered.where((e) => !e.name.startsWith('.')).toList();
+    }
+    if (_searchQuery.isNotEmpty) {
+      filtered = filtered.where((e) => e.name.toLowerCase().contains(_searchQuery)).toList();
+    }
 
-    if (entries.isEmpty) {
+    // Sort entries: directories always pinned first
+    filtered.sort((a, b) {
+      if (a.isDir && !b.isDir) return -1;
+      if (!a.isDir && b.isDir) return 1;
+
+      int cmp;
+      switch (_sortBy) {
+        case FileSortBy.name:
+          cmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+          break;
+        case FileSortBy.size:
+          final sa = a.size ?? 0;
+          final sb = b.size ?? 0;
+          cmp = sa.compareTo(sb);
+          break;
+        case FileSortBy.date:
+          final da = a.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final db = b.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
+          cmp = da.compareTo(db);
+          break;
+      }
+      return _sortAscending ? cmp : -cmp;
+    });
+
+    if (filtered.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -789,10 +1176,10 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 40),
-        itemCount: entries.length,
+        itemCount: filtered.length,
         separatorBuilder: (_, _) => const SizedBox(height: 6),
         itemBuilder: (_, i) {
-          final e = entries[i];
+          final e = filtered[i];
           return _FileRow(
             entry: e,
             sizeText: _formatSize(e.size),
@@ -818,14 +1205,57 @@ class _FileRow extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
+  IconData _getFileIcon(String name, bool isDir) {
+    if (isDir) return LucideIcons.folder;
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.bmp') ||
+        lower.endsWith('.ico')) {
+      return LucideIcons.image;
+    }
+    if (lower.endsWith('.dart') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.ts') ||
+        lower.endsWith('.html') ||
+        lower.endsWith('.css') ||
+        lower.endsWith('.php') ||
+        lower.endsWith('.py') ||
+        lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.yml') ||
+        lower.endsWith('.sh') ||
+        lower.endsWith('.sql') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.env')) {
+      return LucideIcons.fileCode;
+    }
+    if (lower.endsWith('.zip') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.gz') ||
+        lower.endsWith('.7z') ||
+        lower.endsWith('.rar')) {
+      return LucideIcons.fileArchive;
+    }
+    return LucideIcons.fileText;
+  }
+
   @override
   Widget build(BuildContext context) {
     final cardColor = AppColors.cardOf(context);
 
+    final iconData = _getFileIcon(entry.name, entry.isDir);
     final Color iconBg = entry.isDir
         ? AppColors.primary.withValues(alpha: 0.12)
-        : AppColors.accent.withValues(alpha: 0.12);
-    final Color iconFg = entry.isDir ? AppColors.primary : AppColors.accent;
+        : (iconData == LucideIcons.image
+            ? AppColors.success.withValues(alpha: 0.12)
+            : AppColors.accent.withValues(alpha: 0.12));
+    final Color iconFg = entry.isDir
+        ? AppColors.primary
+        : (iconData == LucideIcons.image ? AppColors.success : AppColors.accent);
 
     return Container(
       decoration: BoxDecoration(
@@ -843,7 +1273,7 @@ class _FileRow extends StatelessWidget {
           padding: const EdgeInsets.all(7),
           decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(8)),
           child: Icon(
-            entry.isDir ? LucideIcons.folder : LucideIcons.fileText,
+            iconData,
             size: 18,
             color: iconFg,
           ),
@@ -869,10 +1299,142 @@ class _FileRow extends StatelessWidget {
         trailing: entry.isLink
             ? Icon(LucideIcons.link, size: 14, color: AppColors.textMutedOf(context))
             : Icon(
-                entry.isDir ? LucideIcons.chevronRight : LucideIcons.pencil,
+                entry.isDir
+                    ? LucideIcons.chevronRight
+                    : (iconData == LucideIcons.image ? LucideIcons.eye : LucideIcons.pencil),
                 size: 15,
                 color: AppColors.textMutedOf(context),
               ),
+      ),
+    );
+  }
+}
+
+// ── Built-in Remote Image Previewer Sheet ──
+class _ImageViewerSheet extends StatelessWidget {
+  const _ImageViewerSheet({
+    required this.profile,
+    required this.entry,
+    required this.bytes,
+    required this.onDownload,
+  });
+
+  final ServerProfile profile;
+  final RemoteEntry entry;
+  final Uint8List bytes;
+  final VoidCallback onDownload;
+
+  String _formatSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = AppColors.surfaceOf(context);
+    final border = AppColors.borderOf(context);
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.88,
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        boxShadow: AppColors.shadowOf(context, elevation: 2.0),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            // Header Bar
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: border, width: 1)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(LucideIcons.image, size: 20, color: AppColors.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          entry.name,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            color: AppColors.textPrimaryOf(context),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          '${entry.fullPath} • ${_formatSize(bytes.length)}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textSecondaryOf(context),
+                            fontFamily: 'monospace',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(LucideIcons.download, size: 18),
+                    tooltip: 'Save to device',
+                    onPressed: () {
+                      Navigator.pop(context);
+                      onDownload();
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    icon: const Icon(LucideIcons.x, size: 18),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+
+            // Image Preview Canvas with InteractiveViewer
+            Expanded(
+              child: Container(
+                width: double.infinity,
+                color: const Color(0xFF0F172A),
+                alignment: Alignment.center,
+                child: InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 6.0,
+                  clipBehavior: Clip.none,
+                  child: Center(
+                    child: Image.memory(
+                      bytes,
+                      fit: BoxFit.contain,
+                      errorBuilder: (ctx, err, stack) => Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(LucideIcons.imageOff, size: 40, color: AppColors.warning),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Unable to preview image ($err)',
+                              style: const TextStyle(color: Colors.white70, fontSize: 13),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -898,24 +1460,103 @@ class _FileEditorSheet extends ConsumerStatefulWidget {
 
 class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
   late TextEditingController _codeController;
+  final ScrollController _editorScroll = ScrollController();
+  final ScrollController _gutterScroll = ScrollController();
+  final TextEditingController _searchInEditorController = TextEditingController();
+
   bool _isSaving = false;
   bool _isDirty = false;
+  bool _wordWrap = true;
+  double _fontSize = 12.5;
+  bool _showSearch = false;
+  final List<int> _searchMatches = [];
+  int _currentMatchIndex = -1;
+  int _lineCount = 1;
 
   @override
   void initState() {
     super.initState();
     _codeController = TextEditingController(text: widget.initialContent);
+    _lineCount = _countLines(widget.initialContent);
+
     _codeController.addListener(() {
-      if (!_isDirty && _codeController.text != widget.initialContent) {
+      final text = _codeController.text;
+      final newLines = _countLines(text);
+      if (newLines != _lineCount) {
+        setState(() => _lineCount = newLines);
+      }
+      if (!_isDirty && text != widget.initialContent) {
         setState(() => _isDirty = true);
       }
     });
+
+    _editorScroll.addListener(() {
+      if (_gutterScroll.hasClients && _gutterScroll.offset != _editorScroll.offset) {
+        _gutterScroll.jumpTo(_editorScroll.offset);
+      }
+    });
+  }
+
+  int _countLines(String text) {
+    if (text.isEmpty) return 1;
+    int count = 1;
+    for (int i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) == 10) count++;
+    }
+    return count;
   }
 
   @override
   void dispose() {
     _codeController.dispose();
+    _editorScroll.dispose();
+    _gutterScroll.dispose();
+    _searchInEditorController.dispose();
     super.dispose();
+  }
+
+  void _performSearch(String query) {
+    _searchMatches.clear();
+    _currentMatchIndex = -1;
+    if (query.isEmpty) {
+      setState(() {});
+      return;
+    }
+    final text = _codeController.text.toLowerCase();
+    final q = query.toLowerCase();
+    int start = 0;
+    while (true) {
+      final idx = text.indexOf(q, start);
+      if (idx == -1) break;
+      _searchMatches.add(idx);
+      start = idx + q.length;
+    }
+    if (_searchMatches.isNotEmpty) {
+      _currentMatchIndex = 0;
+      _selectMatch(0);
+    }
+    setState(() {});
+  }
+
+  void _nextMatch() {
+    if (_searchMatches.isEmpty) return;
+    _currentMatchIndex = (_currentMatchIndex + 1) % _searchMatches.length;
+    _selectMatch(_currentMatchIndex);
+    setState(() {});
+  }
+
+  void _prevMatch() {
+    if (_searchMatches.isEmpty) return;
+    _currentMatchIndex = (_currentMatchIndex - 1 + _searchMatches.length) % _searchMatches.length;
+    _selectMatch(_currentMatchIndex);
+    setState(() {});
+  }
+
+  void _selectMatch(int matchIdx) {
+    if (matchIdx < 0 || matchIdx >= _searchMatches.length) return;
+    final start = _searchMatches[matchIdx];
+    final end = start + _searchInEditorController.text.length;
+    _codeController.selection = TextSelection(baseOffset: start, extentOffset: end);
   }
 
   Future<void> _saveFile() async {
@@ -950,13 +1591,74 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
     }
   }
 
+  Widget _buildEditorField() {
+    final gutterWidth = (_lineCount.toString().length * 9.0 + 16).clamp(38.0, 68.0);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final lineNumbersWidget = Container(
+      width: gutterWidth,
+      color: isDark ? const Color(0xFF0B101B) : const Color(0xFFE2E8F0),
+      padding: const EdgeInsets.only(top: 12, right: 8, bottom: 12),
+      child: SingleChildScrollView(
+        controller: _gutterScroll,
+        physics: const NeverScrollableScrollPhysics(),
+        child: Text(
+          List.generate(_lineCount, (i) => '${i + 1}').join('\n'),
+          textAlign: TextAlign.right,
+          style: TextStyle(
+            fontFamily: 'monospace',
+            fontSize: _fontSize,
+            height: 1.45,
+            color: AppColors.textMutedOf(context),
+          ),
+        ),
+      ),
+    );
+
+    Widget textField = TextField(
+      controller: _codeController,
+      scrollController: _editorScroll,
+      maxLines: null,
+      expands: true,
+      style: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: _fontSize,
+        height: 1.45,
+      ),
+      decoration: const InputDecoration(
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        filled: false,
+        contentPadding: EdgeInsets.all(12),
+      ),
+    );
+
+    if (!_wordWrap) {
+      textField = SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SizedBox(
+          width: 1600,
+          child: textField,
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        lineNumbersWidget,
+        Expanded(child: textField),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final surface = AppColors.surfaceOf(context);
     final border = AppColors.borderOf(context);
 
     return Container(
-      height: MediaQuery.of(context).size.height * 0.9,
+      height: MediaQuery.of(context).size.height * 0.92,
       decoration: BoxDecoration(
         color: surface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -967,32 +1669,36 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
           children: [
             // Header Bar
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: border, width: 1)),
               ),
               child: Row(
                 children: [
                   const Icon(LucideIcons.fileCode, size: 20, color: AppColors.primary),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            Text(
-                              widget.entry.name,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 15,
-                                color: AppColors.textPrimaryOf(context),
+                            Flexible(
+                              child: Text(
+                                widget.entry.name,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14.5,
+                                  color: AppColors.textPrimaryOf(context),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             if (_isDirty) ...[
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 6),
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                 decoration: BoxDecoration(
                                   color: AppColors.warning.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(4),
@@ -1000,7 +1706,7 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
                                 child: const Text(
                                   'MODIFIED',
                                   style: TextStyle(
-                                    fontSize: 9.5,
+                                    fontSize: 9,
                                     fontWeight: FontWeight.w800,
                                     color: AppColors.warning,
                                   ),
@@ -1012,7 +1718,7 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
                         Text(
                           widget.entry.fullPath,
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 10.5,
                             color: AppColors.textSecondaryOf(context),
                             fontFamily: 'monospace',
                           ),
@@ -1023,8 +1729,50 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(LucideIcons.copy, size: 18),
+                    icon: Icon(
+                      _showSearch ? LucideIcons.searchX : LucideIcons.search,
+                      size: 17,
+                      color: _showSearch ? AppColors.primary : null,
+                    ),
+                    tooltip: 'Find in file',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      setState(() {
+                        _showSearch = !_showSearch;
+                        if (!_showSearch) {
+                          _searchInEditorController.clear();
+                          _searchMatches.clear();
+                          _currentMatchIndex = -1;
+                        }
+                      });
+                    },
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      _wordWrap ? LucideIcons.wrapText : LucideIcons.alignLeft,
+                      size: 17,
+                      color: _wordWrap ? AppColors.primary : null,
+                    ),
+                    tooltip: _wordWrap ? 'Word Wrap: ON' : 'Word Wrap: OFF',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => setState(() => _wordWrap = !_wordWrap),
+                  ),
+                  IconButton(
+                    icon: const Icon(LucideIcons.minus, size: 15),
+                    tooltip: 'Zoom out text',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _fontSize > 9.0 ? () => setState(() => _fontSize -= 1.0) : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(LucideIcons.plus, size: 15),
+                    tooltip: 'Zoom in text',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _fontSize < 24.0 ? () => setState(() => _fontSize += 1.0) : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(LucideIcons.copy, size: 17),
                     tooltip: 'Copy all',
+                    visualDensity: VisualDensity.compact,
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: _codeController.text));
                       HapticFeedback.lightImpact();
@@ -1033,58 +1781,131 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
                       );
                     },
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   FilledButton.icon(
                     onPressed: _isSaving ? null : _saveFile,
                     icon: _isSaving
                         ? const SizedBox(
                             width: 14,
                             height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                           )
                         : const Icon(LucideIcons.save, size: 15),
                     label: const Text('Save'),
                     style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      minimumSize: const Size(60, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: const Size(54, 34),
                     ),
                   ),
                   const SizedBox(width: 4),
                   IconButton(
                     icon: const Icon(LucideIcons.x, size: 18),
+                    visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.pop(context),
                   ),
                 ],
               ),
             ),
 
-            // Editor Text Area
+            // In-Editor Search Toolbar
+            if (_showSearch)
+              Container(
+                height: 42,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: AppColors.cardOf(context),
+                  border: Border(bottom: BorderSide(color: border, width: 1)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.search, size: 15, color: AppColors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _searchInEditorController,
+                        autofocus: true,
+                        style: const TextStyle(fontSize: 12.5),
+                        decoration: const InputDecoration(
+                          hintText: 'Search in file…',
+                          isDense: true,
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        onChanged: _performSearch,
+                      ),
+                    ),
+                    if (_searchMatches.isNotEmpty)
+                      Text(
+                        '${_currentMatchIndex + 1}/${_searchMatches.length}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textSecondaryOf(context),
+                        ),
+                      ),
+                    IconButton(
+                      icon: const Icon(LucideIcons.chevronUp, size: 16),
+                      tooltip: 'Previous match',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _prevMatch,
+                    ),
+                    IconButton(
+                      icon: const Icon(LucideIcons.chevronDown, size: 16),
+                      tooltip: 'Next match',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _nextMatch,
+                    ),
+                  ],
+                ),
+              ),
+
+            // Editor Canvas
             Expanded(
               child: Container(
                 color: Theme.of(context).brightness == Brightness.dark
                     ? const Color(0xFF070B12)
-                    : const Color(0xFFF1F5F9),
-                padding: const EdgeInsets.all(12),
-                child: TextField(
-                  controller: _codeController,
-                  maxLines: null,
-                  expands: true,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12.5,
-                    height: 1.45,
+                    : const Color(0xFFF8FAFC),
+                child: _buildEditorField(),
+              ),
+            ),
+
+            // Bottom Status Bar
+            Container(
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: AppColors.cardOf(context),
+                border: Border(top: BorderSide(color: border, width: 1)),
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    'Lines: $_lineCount',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppColors.textSecondaryOf(context),
+                      fontFamily: 'monospace',
+                    ),
                   ),
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    filled: false,
-                    contentPadding: EdgeInsets.zero,
+                  const SizedBox(width: 14),
+                  Text(
+                    'Chars: ${_codeController.text.length}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppColors.textSecondaryOf(context),
+                      fontFamily: 'monospace',
+                    ),
                   ),
-                ),
+                  const Spacer(),
+                  Text(
+                    'Wrap: ${_wordWrap ? "ON" : "OFF"}  •  ${_fontSize.toInt()}pt',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppColors.textMutedOf(context),
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
