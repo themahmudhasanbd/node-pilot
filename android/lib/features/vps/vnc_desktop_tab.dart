@@ -51,7 +51,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
   bool _controlsExpanded = false;
 
   // Display & Interaction Settings
-  VncInteractionMode _interactionMode = VncInteractionMode.touch;
+  VncInteractionMode _interactionMode = VncInteractionMode.trackpad;
   VncDisplayFit _displayFit = VncDisplayFit.fitDevice;
   double _mouseSensitivity = 1.4;
 
@@ -201,6 +201,38 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
       _closeSoftKeyboard();
     } else {
       _openSoftKeyboard();
+    }
+  }
+
+  void _cycleInteractionMode() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_interactionMode == VncInteractionMode.trackpad) {
+        _interactionMode = VncInteractionMode.touch;
+      } else if (_interactionMode == VncInteractionMode.touch) {
+        _interactionMode = VncInteractionMode.panZoom;
+      } else {
+        _interactionMode = VncInteractionMode.trackpad;
+      }
+    });
+    _canvasKey.currentState?.setInteractionMode(_interactionMode);
+
+    final modeName = _interactionMode == VncInteractionMode.trackpad
+        ? '🖱️ Trackpad Mode: 1-finger moves mouse, tap clicks, 2-fingers pan'
+        : _interactionMode == VncInteractionMode.touch
+            ? '👆 Touch Mode: tap directly on screen, 2-fingers pan'
+            : '✋ Pan Mode: 1-finger moves desktop screen freely';
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(modeName, style: const TextStyle(fontSize: 12)),
+          duration: const Duration(milliseconds: 1400),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF1E293B),
+        ),
+      );
     }
   }
 
@@ -1366,38 +1398,41 @@ fi
                         children: [
                           const Icon(LucideIcons.gripHorizontal, size: 14, color: AppColors.textSecondary),
                           const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: AppColors.primary.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _interactionMode == VncInteractionMode.touch
-                                      ? LucideIcons.hand
-                                      : _interactionMode == VncInteractionMode.trackpad
-                                          ? LucideIcons.mousePointer
-                                          : LucideIcons.zoomIn,
-                                  size: 12,
-                                  color: AppColors.primary,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _interactionMode == VncInteractionMode.touch
-                                      ? 'Touch'
-                                      : _interactionMode == VncInteractionMode.trackpad
-                                          ? 'Mouse'
-                                          : 'Pan',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
+                          GestureDetector(
+                            onTap: _cycleInteractionMode,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _interactionMode == VncInteractionMode.touch
+                                        ? LucideIcons.hand
+                                        : _interactionMode == VncInteractionMode.trackpad
+                                            ? LucideIcons.mousePointer
+                                            : LucideIcons.zoomIn,
+                                    size: 12,
+                                    color: AppColors.primary,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _interactionMode == VncInteractionMode.touch
+                                        ? 'Touch'
+                                        : _interactionMode == VncInteractionMode.trackpad
+                                            ? 'Mouse'
+                                            : 'Pan',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1685,17 +1720,7 @@ fi
                 ),
                 // Mode Toggle (Touch / Trackpad / Pan)
                 InkWell(
-                  onTap: () {
-                    setState(() {
-                      if (_interactionMode == VncInteractionMode.touch) {
-                        _interactionMode = VncInteractionMode.trackpad;
-                      } else if (_interactionMode == VncInteractionMode.trackpad) {
-                        _interactionMode = VncInteractionMode.panZoom;
-                      } else {
-                        _interactionMode = VncInteractionMode.touch;
-                      }
-                    });
-                  },
+                  onTap: _cycleInteractionMode,
                   borderRadius: BorderRadius.circular(6),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
