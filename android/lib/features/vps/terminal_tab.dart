@@ -114,7 +114,7 @@ class LiveTerminal extends ConsumerStatefulWidget {
 }
 
 class _LiveTerminalState extends ConsumerState<LiveTerminal>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   ServerTerminalData get _data => TerminalSessionPool.getOrCreate(widget.profile.id);
 
   List<TerminalTabItem> get _tabs => _data.tabs;
@@ -137,6 +137,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
     if (_tabs.isEmpty) {
       _initTabs();
     } else {
@@ -159,6 +161,36 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Check tabs: if any tab was disconnected while backgrounded, reconnect immediately
+      for (final tab in _tabs) {
+        if (tab.session == null && !tab.booting && !tab.isReconnecting) {
+          _handleSessionDisconnect(tab, reason: 'App resumed');
+        }
+      }
+    }
+  }
+
+  int _allocateUniqueSlot([int? preferredSlot]) {
+    final usedSlots = _tabs.map((t) => t.slot).toSet();
+    if (preferredSlot != null && !usedSlots.contains(preferredSlot)) {
+      if (preferredSlot >= _data.nextSlot) {
+        _data.nextSlot = preferredSlot + 1;
+      }
+      return preferredSlot;
+    }
+    int candidate = 1;
+    while (usedSlots.contains(candidate)) {
+      candidate++;
+    }
+    if (candidate >= _data.nextSlot) {
+      _data.nextSlot = candidate + 1;
+    }
+    return candidate;
+  }
+
   Future<void> _initTabs() async {
     final cleanProfile = widget.profile.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
     try {
@@ -171,13 +203,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       if (lines.isNotEmpty && mounted && _tabs.isEmpty) {
         for (final line in lines) {
           final slotStr = line.replaceFirst('rvps_${cleanProfile}_slot_', '').trim();
-          final slot = int.tryParse(slotStr) ?? _data.nextSlot;
-          if (slot >= _data.nextSlot) {
-            _data.nextSlot = slot + 1;
+          final slot = int.tryParse(slotStr);
+          if (slot != null) {
+            await _addNewTab(title: '$slot. shell', slot: slot);
           }
-          await _addNewTab(title: '$slot. shell', slot: slot);
         }
-        return;
+        if (_tabs.isNotEmpty) return;
       }
     } catch (_) {}
 
@@ -187,8 +218,8 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   }
 
   Future<void> _addNewTab({String? title, int? slot}) async {
-    final effectiveSlot = slot ?? _data.nextSlot++;
-    final tabId = 'slot_$effectiveSlot';
+    final effectiveSlot = _allocateUniqueSlot(slot);
+    final tabId = 'tab_${widget.profile.id}_slot_${effectiveSlot}_${DateTime.now().microsecondsSinceEpoch}';
     final tabTitle = title ?? '$effectiveSlot. shell';
     final controller = TerminalController();
 
@@ -367,10 +398,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     tab.outSub?.cancel();
     tab.errSub?.cancel();
     tab.isReconnecting = true;
+    tab.reconnectAttempts = 0;
 
     if (mounted) setState(() {});
-
-    tab.terminal.write('\r\n\x1b[33m⚡ Network connection interrupted. Auto-reconnecting…\x1b[0m\r\n');
 
     _scheduleAutoReconnect(tab);
   }
@@ -378,11 +408,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   void _scheduleAutoReconnect(TerminalTabItem tab) {
     tab.reconnectTimer?.cancel();
 
-    // Exponential backoff with jitter: 1.5s, 3s, 5s, 8s, 10s
-    const delays = [1500, 3000, 5000, 8000, 10000];
+    // Fast retries for momentary drops (2-3 sec drops reconnect almost instantly):
+    // 600ms, 1200ms, 2000ms, 3000ms, 5000ms, 7000ms...
+    const delays = [600, 1200, 2000, 3000, 5000, 7000];
     final delayMs = tab.reconnectAttempts < delays.length
         ? delays[tab.reconnectAttempts]
-        : 10000;
+        : 7000;
 
     tab.reconnectTimer = Timer(Duration(milliseconds: delayMs), () async {
       if (!tab.isReconnecting) return;
@@ -390,16 +421,13 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       if (mounted) setState(() {});
 
       try {
-        ref.read(connectionManagerProvider).invalidate(widget.profile.id);
-        tab.terminal.write('\x1b[90m[Attempting auto-reconnect #${tab.reconnectAttempts}…]\x1b[0m\r\n');
-
         await _reconnectSession(tab);
       } catch (_) {
-        if (tab.reconnectAttempts < 15) {
+        if (tab.reconnectAttempts < 35) {
           _scheduleAutoReconnect(tab);
         } else {
           tab.isReconnecting = false;
-          tab.error = 'Connection lost. Tap Reconnect to restart.';
+          tab.error = 'Connection lost. Tap Retry to reconnect.';
           if (mounted) setState(() {});
         }
       }
@@ -428,16 +456,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     session.resizeTerminal(currentCols, currentRows);
     _setupSessionListeners(tab, session);
 
-    // Re-attach to persistent tmux session
+    // Re-attach to isolated persistent tmux session
     final tmuxCmd = _buildTmuxCommand(tab);
     session.write(utf8.encode(tmuxCmd));
-
-    tab.terminal.write('\r\n\x1b[32m✔ Connection restored & re-attached to persistent session.\x1b[0m\r\n');
 
     if (mounted) {
       setState(() {});
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && tab.focusNode.canRequestFocus) {
+        // Only request focus if this tab is CURRENTLY the active tab
+        if (mounted && _activeTab == tab && tab.focusNode.canRequestFocus) {
           tab.focusNode.requestFocus();
         }
       });
@@ -518,17 +545,32 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   }
 
   void _selectTab(int index) {
+    if (index < 0 || index >= _tabs.length) return;
     if (index == _activeTabIndex) return;
+
+    // Unfocus previously active tab to isolate keyboard / text inputs
+    final oldTab = _activeTab;
+    if (oldTab != null) {
+      try {
+        oldTab.focusNode.unfocus();
+      } catch (_) {}
+    }
+
     setState(() => _activeTabIndex = index);
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _activeTab != null && _activeTab!.focusNode.canRequestFocus) {
-        _activeTab!.focusNode.requestFocus();
-      }
-      if (_activeTab?.session != null && _activeTab!.terminal.viewWidth > 10 && _activeTab!.terminal.viewHeight > 5) {
-        _activeTab!.session?.resizeTerminal(
-          _activeTab!.terminal.viewWidth,
-          _activeTab!.terminal.viewHeight,
-        );
+      if (!mounted) return;
+      final cur = _activeTab;
+      if (cur != null) {
+        if (cur.focusNode.canRequestFocus) {
+          cur.focusNode.requestFocus();
+        }
+        if (cur.session != null && cur.terminal.viewWidth > 10 && cur.terminal.viewHeight > 5) {
+          cur.session?.resizeTerminal(
+            cur.terminal.viewWidth,
+            cur.terminal.viewHeight,
+          );
+        }
       }
     });
   }
@@ -1316,6 +1358,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // When navigating away from this VPS or closing the screen,
     // detach UI controllers (focusNode, scrollController) so they don't leak
     // or throw "attached to multiple scroll views" errors when re-mounted,
@@ -1596,8 +1639,14 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                 ),
                 TextButton(
                   onPressed: () {
-                    _activeTab!.reconnectAttempts = 0;
-                    _scheduleAutoReconnect(_activeTab!);
+                    final cur = _activeTab;
+                    if (cur != null) {
+                      cur.reconnectTimer?.cancel();
+                      cur.reconnectAttempts = 0;
+                      cur.isReconnecting = true;
+                      setState(() {});
+                      _reconnectSession(cur);
+                    }
                   },
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
@@ -1624,7 +1673,18 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                 ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
                 : IndexedStack(
                     index: _activeTabIndex,
-                    children: _tabs.map((tab) => _buildTabView(tab)).toList(),
+                    children: _tabs.asMap().entries.map((entry) {
+                      final idx = entry.key;
+                      final tab = entry.value;
+                      final isActive = idx == _activeTabIndex;
+                      return KeyedSubtree(
+                        key: ValueKey(tab.id),
+                        child: ExcludeFocus(
+                          excluding: !isActive,
+                          child: _buildTabView(tab),
+                        ),
+                      );
+                    }).toList(),
                   ),
           ),
         ),

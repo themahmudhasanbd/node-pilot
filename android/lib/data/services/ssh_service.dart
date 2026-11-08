@@ -44,14 +44,19 @@ class SshConnectionManager {
   final _clients = <String, _LiveConn>{};
 
   /// Returns a live authenticated SSHClient for the given profile.
-  /// Reuses if already connected; reconnects if closed.
-  Future<SSHClient> acquire(ServerProfile profile) async {
+  /// Reuses if already connected; reconnects if closed or forceFresh is requested.
+  Future<SSHClient> acquire(ServerProfile profile, {bool forceFresh = false}) async {
     final existing = _clients[profile.id];
-    if (existing != null && !existing.client.isClosed) {
+    if (!forceFresh && existing != null && !existing.client.isClosed) {
       return existing.client;
     }
-    // Drop dead entry
-    _clients.remove(profile.id);
+    // Drop dead or stale entry
+    if (existing != null) {
+      _clients.remove(profile.id);
+      try {
+        existing.client.close();
+      } catch (_) {}
+    }
 
     final client = await _openClient(profile);
     _clients[profile.id] = _LiveConn(profile.id, client);
@@ -60,20 +65,35 @@ class SshConnectionManager {
 
   /// Returns a live shell session for the given profile
   /// (per-screen instance — one per Terminal view).
+  /// Automatically detects dead cached connections and retries with a fresh client.
   Future<SSHSession> openShell(
     ServerProfile profile, {
     int rows = 24,
     int cols = 80,
   }) async {
-    final client = await acquire(profile);
-    final session = await client.shell(
-      pty: SSHPtyConfig(
-        type: 'xterm-256color',
-        width: cols,
-        height: rows,
-      ),
-    );
-    return session;
+    SSHClient client = await acquire(profile);
+    try {
+      final session = await client.shell(
+        pty: SSHPtyConfig(
+          type: 'xterm-256color',
+          width: cols,
+          height: rows,
+        ),
+      );
+      return session;
+    } catch (_) {
+      // If channel open failed on cached client, socket may have dropped.
+      // Force acquire a fresh client and retry!
+      client = await acquire(profile, forceFresh: true);
+      final session = await client.shell(
+        pty: SSHPtyConfig(
+          type: 'xterm-256color',
+          width: cols,
+          height: rows,
+        ),
+      );
+      return session;
+    }
   }
 
   /// Opens an encrypted local SSH tunnel to the VPS VNC server on remotePort (default 5901).
@@ -184,7 +204,7 @@ class SshConnectionManager {
       identities: identities,
       onPasswordRequest: () => Future.value(password),
       onVerifyHostKey: (type, fp) => Future.value(true),
-      keepAliveInterval: const Duration(seconds: 15),
+      keepAliveInterval: const Duration(seconds: 10),
     );
 
     try {
