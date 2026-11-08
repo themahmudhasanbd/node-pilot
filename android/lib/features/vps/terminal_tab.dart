@@ -32,8 +32,8 @@ class TerminalTabItem {
   FocusNode focusNode;
   ScrollController scrollController;
   SSHSession? session;
-  StreamSubscription<Uint8List>? outSub;
-  StreamSubscription<Uint8List>? errSub;
+  StreamSubscription<String>? outSub;
+  StreamSubscription<String>? errSub;
   bool booting = true;
   bool isReconnecting = false;
   int reconnectAttempts = 0;
@@ -146,6 +146,13 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         // If session dropped while away, reconnect to persistent tmux session!
         if (tab.session == null) {
           _connectTab(tab);
+        } else {
+          // If session is already alive, ensure remote PTY geometry matches layout
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (tab.session != null && tab.terminal.viewWidth > 10 && tab.terminal.viewHeight > 5) {
+              tab.session?.resizeTerminal(tab.terminal.viewWidth, tab.terminal.viewHeight);
+            }
+          });
         }
       }
       _updateNotification();
@@ -232,8 +239,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final sessionName = 'rvps_${cleanProfile}_slot_${tab.slot}';
 
     return 'if command -v tmux >/dev/null 2>&1; then '
-        'tmux new-session -A -s "$sessionName" \\; set -g mouse on \\; set -g history-limit 50000; '
+        'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 TERM=xterm-256color; '
+        'tmux -u new-session -A -D -s "$sessionName" \\; '
+        'set -g default-terminal "xterm-256color" \\; '
+        'set -g window-size latest \\; '
+        'set -w -g aggressive-resize on \\; '
+        'set -g mouse on \\; '
+        'set -g history-limit 50000 \\; '
+        'refresh-client; '
         'else '
+        'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 TERM=xterm-256color; '
         'shopt -u huponexit 2>/dev/null; trap "" HUP; exec bash; '
         'fi\n';
   }
@@ -254,21 +269,34 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         tab.session?.resizeTerminal(w, h, pw, ph);
       };
 
+      // Read current terminal geometry if already calculated by viewport
+      final initialCols = tab.terminal.viewWidth > 10 ? tab.terminal.viewWidth : 80;
+      final initialRows = tab.terminal.viewHeight > 5 ? tab.terminal.viewHeight : 24;
+
       final session = await ref.read(connectionManagerProvider).openShell(
             widget.profile,
-            cols: 80,
-            rows: 24,
+            cols: initialCols,
+            rows: initialRows,
           );
 
       tab.session = session;
       _setupSessionListeners(tab, session);
 
+      // Immediately synchronize PTY window size with current phone layout
+      final curCols = tab.terminal.viewWidth > 10 ? tab.terminal.viewWidth : initialCols;
+      final curRows = tab.terminal.viewHeight > 5 ? tab.terminal.viewHeight : initialRows;
+      session.resizeTerminal(curCols, curRows);
+
       // Update ongoing foreground notification
       _updateNotification();
 
       // Auto-attach isolated deterministic persistent session per slot
-      Future.delayed(const Duration(milliseconds: 350), () {
+      Future.delayed(const Duration(milliseconds: 250), () {
         if (tab.session == null) return;
+        tab.session?.resizeTerminal(
+          tab.terminal.viewWidth > 10 ? tab.terminal.viewWidth : curCols,
+          tab.terminal.viewHeight > 5 ? tab.terminal.viewHeight : curRows,
+        );
         final tmuxCmd = _buildTmuxCommand(tab);
         tab.session?.write(utf8.encode(tmuxCmd));
       });
@@ -294,11 +322,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     tab.outSub?.cancel();
     tab.errSub?.cancel();
 
-    // Directly write to terminal buffer even if unmounted so background output is never lost!
-    tab.outSub = session.stdout.listen(
-      (data) {
+    // Stream UTF-8 decoding with multi-byte chunk preservation
+    // so split Unicode/box-drawing/emojis/colored output never get mangled
+    tab.outSub = session.stdout
+        .cast<List<int>>()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(
+      (text) {
         try {
-          tab.terminal.write(utf8.decode(data, allowMalformed: true));
+          tab.terminal.write(text);
         } catch (_) {}
       },
       onError: (err) {
@@ -309,10 +341,13 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       },
     );
 
-    tab.errSub = session.stderr.listen(
-      (data) {
+    tab.errSub = session.stderr
+        .cast<List<int>>()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(
+      (text) {
         try {
-          tab.terminal.write(utf8.decode(data, allowMalformed: true));
+          tab.terminal.write(text);
         } catch (_) {}
       },
       onError: (err) {
@@ -376,10 +411,13 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       tab.session?.resizeTerminal(w, h, pw, ph);
     };
 
+    final currentCols = tab.terminal.viewWidth > 10 ? tab.terminal.viewWidth : 80;
+    final currentRows = tab.terminal.viewHeight > 5 ? tab.terminal.viewHeight : 24;
+
     final session = await ref.read(connectionManagerProvider).openShell(
           widget.profile,
-          cols: 80,
-          rows: 24,
+          cols: currentCols,
+          rows: currentRows,
         );
 
     tab.session = session;
@@ -387,6 +425,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     tab.reconnectAttempts = 0;
     tab.error = null;
 
+    session.resizeTerminal(currentCols, currentRows);
     _setupSessionListeners(tab, session);
 
     // Re-attach to persistent tmux session
@@ -484,6 +523,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _activeTab != null && _activeTab!.focusNode.canRequestFocus) {
         _activeTab!.focusNode.requestFocus();
+      }
+      if (_activeTab?.session != null && _activeTab!.terminal.viewWidth > 10 && _activeTab!.terminal.viewHeight > 5) {
+        _activeTab!.session?.resizeTerminal(
+          _activeTab!.terminal.viewWidth,
+          _activeTab!.terminal.viewHeight,
+        );
       }
     });
   }
@@ -1221,6 +1266,38 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
+  void _syncAndRedrawDisplay() {
+    final tab = _activeTab;
+    if (tab == null) return;
+
+    final w = tab.terminal.viewWidth;
+    final h = tab.terminal.viewHeight;
+    if (w > 10 && h > 5) {
+      tab.session?.resizeTerminal(w, h);
+    }
+
+    // Send redraw / clear-line signal (Ctrl+L) to refresh readline/curses/htop
+    tab.session?.write(utf8.encode('\x0c'));
+
+    // If tmux is running, refresh-client and enforce window-size latest
+    final cleanProfile = widget.profile.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    final sessionName = 'rvps_${cleanProfile}_slot_${tab.slot}';
+    unawaited(ref.read(sshServiceProvider).exec(
+      widget.profile,
+      'tmux refresh-client -t "$sessionName" 2>/dev/null; tmux set -t "$sessionName" -g window-size latest 2>/dev/null',
+      timeout: const Duration(seconds: 2),
+    ));
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Terminal display redrawn ($w×$h cells)'),
+        duration: const Duration(milliseconds: 1200),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF1E293B),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     // When navigating away from this VPS or closing the screen,
@@ -1324,6 +1401,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                         onPressed: () {
                           if (_fontSize > 9) {
                             setState(() => _fontSize = (_fontSize - 1).clamp(9.0, 24.0));
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (_activeTab?.session != null && _activeTab!.terminal.viewWidth > 10) {
+                                _activeTab!.session?.resizeTerminal(_activeTab!.terminal.viewWidth, _activeTab!.terminal.viewHeight);
+                              }
+                            });
                           }
                         },
                       ),
@@ -1344,8 +1426,22 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                         onPressed: () {
                           if (_fontSize < 24) {
                             setState(() => _fontSize = (_fontSize + 1).clamp(9.0, 24.0));
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (_activeTab?.session != null && _activeTab!.terminal.viewWidth > 10) {
+                                _activeTab!.session?.resizeTerminal(_activeTab!.terminal.viewWidth, _activeTab!.terminal.viewHeight);
+                              }
+                            });
                           }
                         },
+                      ),
+                      const SizedBox(width: 4),
+                      // Redraw & Fix Display Layout
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(LucideIcons.scanLine, size: 15, color: Color(0xFF10B981)),
+                        tooltip: 'Redraw / Fix Display Layout',
+                        onPressed: _syncAndRedrawDisplay,
                       ),
                       const SizedBox(width: 6),
                       // Search scrollback
@@ -1691,9 +1787,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       textStyle: TerminalStyle(
         fontSize: _fontSize,
         fontFamily: 'JetBrainsMono',
-        height: 1.35,
+        height: 1.25,
       ),
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
       hardwareKeyboardOnly: false,
       keyboardType: TextInputType.text,
     );
@@ -1750,7 +1846,7 @@ class _TerminalScrollGestureWrapperState
           style: TextStyle(
             fontFamily: 'JetBrainsMono',
             fontSize: fontSize,
-            height: 1.35,
+            height: 1.25,
           ),
         ),
         textDirection: TextDirection.ltr,
@@ -1762,10 +1858,10 @@ class _TerminalScrollGestureWrapperState
   }
 
   CellOffset _cellFromLocalOffset(Offset localPos) {
-    const padLeft = 10.0;
-    const padTop = 10.0;
+    const padLeft = 2.0;
+    const padTop = 4.0;
     final charWidth = _getCharWidth(widget.fontSize);
-    final lineHeight = widget.fontSize * 1.35;
+    final lineHeight = widget.fontSize * 1.25;
     final scrollY = widget.tab.scrollController.hasClients
         ? widget.tab.scrollController.offset
         : 0.0;
@@ -1962,7 +2058,7 @@ class _TerminalScrollGestureWrapperState
             final deltaY = event.localDelta.dy;
             if (deltaY.abs() < 0.2) return;
 
-            final lineHeight = widget.fontSize * 1.35;
+            final lineHeight = widget.fontSize * 1.25;
             final isAlt = widget.tab.terminal.isUsingAltBuffer;
 
             if (isAlt) {
