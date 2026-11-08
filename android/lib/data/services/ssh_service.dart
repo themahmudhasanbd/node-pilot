@@ -255,9 +255,119 @@ class SshService {
         'echo "===LOAD==="; cat /proc/loadavg; '
         'echo "===MEM==="; free -m; '
         'echo "===DISK==="; df -h / 2>/dev/null | tail -1; '
-        'echo "===CPU==="; grep "^cpu " /proc/stat';
+        'echo "===CPU==="; grep "^cpu " /proc/stat; '
+        'echo "===CORES==="; nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo; '
+        'echo "===PROC_COUNT==="; ps -e --no-headers 2>/dev/null | wc -l || ps aux | wc -l; '
+        'echo "===SYSINFO==="; uname -srm; grep -E "^(PRETTY_NAME)=" /etc/os-release 2>/dev/null || true';
     final res = await exec(profile, cmd, timeout: const Duration(seconds: 30));
     return ServerStats.fromRaw(res.stdout);
+  }
+
+  Future<List<Pm2Process>> fetchPm2Processes(ServerProfile profile) async {
+    try {
+      final res = await exec(
+        profile,
+        'pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist',
+        timeout: const Duration(seconds: 15),
+      );
+      final raw = res.stdout.trim();
+      if (raw.isEmpty || !raw.startsWith('[')) return [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      return decoded.map((e) => Pm2Process.fromJson(e as Map<String, dynamic>)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<SshResult> pm2Action(ServerProfile profile, String action, String target) async {
+    return exec(profile, 'pm2 $action $target 2>&1', timeout: const Duration(seconds: 25));
+  }
+
+  Future<String> fetchPm2Logs(ServerProfile profile, String target, {int lines = 50}) async {
+    try {
+      final res = await exec(
+        profile,
+        'pm2 logs $target --lines $lines --nostream 2>&1',
+        timeout: const Duration(seconds: 15),
+      );
+      return res.stdout.trim().isEmpty ? res.stderr.trim() : res.stdout.trim();
+    } catch (e) {
+      return 'Error fetching logs: $e';
+    }
+  }
+
+  Future<List<SystemdService>> fetchSystemdServices(ServerProfile profile) async {
+    try {
+      final res = await exec(
+        profile,
+        'systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null',
+        timeout: const Duration(seconds: 20),
+      );
+      final services = <SystemdService>[];
+      for (final line in res.stdout.split('\n')) {
+        final t = line.trim();
+        if (t.contains('.service')) {
+          services.add(SystemdService.fromLine(t));
+        }
+      }
+      return services;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<SshResult> systemdAction(ServerProfile profile, String action, String unit) async {
+    return exec(
+      profile,
+      'sudo systemctl $action $unit 2>&1 || systemctl $action $unit 2>&1',
+      timeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<String> fetchSystemdStatus(ServerProfile profile, String unit) async {
+    try {
+      final res = await exec(
+        profile,
+        'systemctl status $unit --no-pager -n 40 2>&1',
+        timeout: const Duration(seconds: 15),
+      );
+      return res.stdout.trim().isEmpty ? res.stderr.trim() : res.stdout.trim();
+    } catch (e) {
+      return 'Error fetching service status: $e';
+    }
+  }
+
+  Future<SshResult> dropCaches(ServerProfile profile) async {
+    return exec(
+      profile,
+      'sudo sync && echo 3 | sudo tee /proc/sys/vm/drop_caches 2>&1 || (sync; echo 3 > /proc/sys/vm/drop_caches 2>&1)',
+      timeout: const Duration(seconds: 15),
+    );
+  }
+
+  Future<SshResult> cleanAptAndLogs(ServerProfile profile) async {
+    return exec(
+      profile,
+      'sudo journalctl --vacuum-size=100M 2>&1; sudo apt-get clean 2>&1',
+      timeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<SshResult> nginxTestAndReload(ServerProfile profile) async {
+    return exec(
+      profile,
+      'sudo nginx -t 2>&1 && sudo systemctl reload nginx 2>&1',
+      timeout: const Duration(seconds: 15),
+    );
+  }
+
+  Future<SshResult> restartAllPm2(ServerProfile profile) async {
+    return exec(profile, 'pm2 restart all 2>&1', timeout: const Duration(seconds: 25));
+  }
+
+  Future<SshResult> rebootServer(ServerProfile profile) async {
+    return exec(profile, 'sudo reboot 2>&1 || reboot 2>&1', timeout: const Duration(seconds: 10));
   }
 
   Future<WorkspaceStatus> checkWorkspaceStatus(ServerProfile profile) async {
@@ -419,6 +529,8 @@ class ServerStats {
   final double cpuPercent;
   final int memTotalMb;
   final int memUsedMb;
+  final int swapTotalMb;
+  final int swapUsedMb;
   final double diskUsedPercent;
   final String diskTotal;
   final String diskUsed;
@@ -426,11 +538,17 @@ class ServerStats {
   final double load1;
   final double load5;
   final double load15;
+  final int cpuCores;
+  final int processCount;
+  final String osName;
+  final String kernel;
 
   const ServerStats({
     required this.cpuPercent,
     required this.memTotalMb,
     required this.memUsedMb,
+    this.swapTotalMb = 0,
+    this.swapUsedMb = 0,
     required this.diskUsedPercent,
     required this.diskTotal,
     required this.diskUsed,
@@ -438,10 +556,28 @@ class ServerStats {
     required this.load1,
     required this.load5,
     required this.load15,
+    this.cpuCores = 1,
+    this.processCount = 0,
+    this.osName = 'Linux',
+    this.kernel = '',
   });
 
-  double get memPercent => memTotalMb > 0 ? memUsedMb * 100 / memTotalMb : 0;
+  double get memPercent => memTotalMb > 0 ? (memUsedMb * 100 / memTotalMb) : 0;
   int get memFreeMb => memTotalMb - memUsedMb;
+  double get swapPercent => swapTotalMb > 0 ? (swapUsedMb * 100 / swapTotalMb) : 0;
+
+  String get loadStatus {
+    if (cpuCores > 0 && load1 > cpuCores * 1.5) return 'Critical';
+    if (cpuCores > 0 && load1 > cpuCores) return 'High';
+    if (cpuCores > 0 && load1 > cpuCores * 0.7) return 'Moderate';
+    return 'Normal';
+  }
+
+  String get loadTrend {
+    if (load1 > load15 * 1.15) return 'Rising';
+    if (load1 < load15 * 0.85) return 'Falling';
+    return 'Stable';
+  }
 
   factory ServerStats.fromRaw(String raw) {
     final sections = _parseSections(raw);
@@ -452,14 +588,26 @@ class ServerStats {
     final load5 = double.tryParse(loadParts.length > 1 ? loadParts[1] : '') ?? 0.0;
     final load15 = double.tryParse(loadParts.length > 2 ? loadParts[2] : '') ?? 0.0;
 
+    final coresLine = (sections['CORES'] ?? '').trim();
+    final cpuCores = int.tryParse(coresLine.split(RegExp(r'\s+')).first) ?? 1;
+
+    final procLine = (sections['PROC_COUNT'] ?? '').trim();
+    final processCount = int.tryParse(procLine.split(RegExp(r'\s+')).first) ?? 0;
+
     var memTotalMb = 0;
     var memUsedMb = 0;
+    var swapTotalMb = 0;
+    var swapUsedMb = 0;
     for (final line in (sections['MEM'] ?? '').split('\n')) {
-      if (line.startsWith('Mem:')) {
-        final parts = line.trim().split(RegExp(r'\s+'));
+      final t = line.trim();
+      if (t.startsWith('Mem:')) {
+        final parts = t.split(RegExp(r'\s+'));
         if (parts.length > 1) memTotalMb = int.tryParse(parts[1]) ?? 0;
         if (parts.length > 2) memUsedMb = int.tryParse(parts[2]) ?? 0;
-        break;
+      } else if (t.startsWith('Swap:')) {
+        final parts = t.split(RegExp(r'\s+'));
+        if (parts.length > 1) swapTotalMb = int.tryParse(parts[1]) ?? 0;
+        if (parts.length > 2) swapUsedMb = int.tryParse(parts[2]) ?? 0;
       }
     }
 
@@ -492,10 +640,24 @@ class ServerStats {
     final upMatch = RegExp(r'up\s+(.+?),\s+\d+\s+user').firstMatch(uptimeLine);
     if (upMatch != null) uptime = 'up ${upMatch.group(1)!.trim()}';
 
+    var kernel = '';
+    var osName = '';
+    final sysLines = (sections['SYSINFO'] ?? '').split('\n');
+    for (final line in sysLines) {
+      final t = line.trim();
+      if (t.startsWith('PRETTY_NAME=')) {
+        osName = t.replaceFirst('PRETTY_NAME=', '').replaceAll('"', '').trim();
+      } else if (kernel.isEmpty && t.isNotEmpty) {
+        kernel = t;
+      }
+    }
+
     return ServerStats(
       cpuPercent: cpuPercent.clamp(0, 100),
       memTotalMb: memTotalMb,
       memUsedMb: memUsedMb,
+      swapTotalMb: swapTotalMb,
+      swapUsedMb: swapUsedMb,
       diskUsedPercent: diskPercent.clamp(0, 100),
       diskTotal: diskTotal,
       diskUsed: diskUsed,
@@ -503,6 +665,10 @@ class ServerStats {
       load1: load1,
       load5: load5,
       load15: load15,
+      cpuCores: cpuCores > 0 ? cpuCores : 1,
+      processCount: processCount,
+      osName: osName.isEmpty ? 'Linux' : osName,
+      kernel: kernel,
     );
   }
 
@@ -518,5 +684,125 @@ class ServerStats {
       }
     }
     return map;
+  }
+}
+
+// ──────────────────────── PM2 Process Model ────────────────────────
+
+class Pm2Process {
+  final int pmId;
+  final String name;
+  final String status; // 'online', 'stopped', 'errored', 'launching'
+  final double cpu;
+  final int memoryBytes;
+  final int uptimeMs;
+  final int restarts;
+  final String execMode;
+  final int? pid;
+
+  const Pm2Process({
+    required this.pmId,
+    required this.name,
+    required this.status,
+    required this.cpu,
+    required this.memoryBytes,
+    required this.uptimeMs,
+    required this.restarts,
+    required this.execMode,
+    this.pid,
+  });
+
+  bool get isOnline => status == 'online';
+  bool get isErrored => status == 'errored';
+  bool get isStopped => status == 'stopped';
+  int get memoryMb => (memoryBytes / (1024 * 1024)).round();
+
+  String get formattedUptime {
+    if (uptimeMs <= 0 || !isOnline) return '-';
+    final duration = Duration(milliseconds: DateTime.now().millisecondsSinceEpoch - uptimeMs);
+    if (duration.inDays > 0) return '${duration.inDays}d ${duration.inHours % 24}h';
+    if (duration.inHours > 0) return '${duration.inHours}h ${duration.inMinutes % 60}m';
+    if (duration.inMinutes > 0) return '${duration.inMinutes}m';
+    return '${duration.inSeconds}s';
+  }
+
+  factory Pm2Process.fromJson(Map<String, dynamic> json) {
+    final env = json['pm2_env'] as Map<String, dynamic>? ?? {};
+    final monit = json['monit'] as Map<String, dynamic>? ?? {};
+
+    return Pm2Process(
+      pmId: json['pm_id'] as int? ?? (int.tryParse('${json['pm_id']}') ?? 0),
+      name: json['name'] as String? ?? 'app',
+      status: env['status'] as String? ?? 'unknown',
+      cpu: (monit['cpu'] as num?)?.toDouble() ?? 0.0,
+      memoryBytes: (monit['memory'] as num?)?.toInt() ?? 0,
+      uptimeMs: (env['pm_uptime'] as num?)?.toInt() ?? 0,
+      restarts: (env['restart_time'] as num?)?.toInt() ?? 0,
+      execMode: env['exec_mode'] as String? ?? 'fork',
+      pid: json['pid'] as int?,
+    );
+  }
+}
+
+// ──────────────────────── Systemd Service Model ────────────────────────
+
+class SystemdService {
+  final String unit;
+  final String loadState;
+  final String activeState;
+  final String subState;
+  final String description;
+
+  const SystemdService({
+    required this.unit,
+    required this.loadState,
+    required this.activeState,
+    required this.subState,
+    required this.description,
+  });
+
+  String get cleanName => unit.replaceAll('.service', '');
+  bool get isRunning => activeState == 'active' && subState == 'running';
+  bool get isFailed => activeState == 'failed' || subState == 'failed';
+  bool get isInactive => activeState == 'inactive';
+
+  bool get isCoreService {
+    final l = cleanName.toLowerCase();
+    return l.contains('nginx') ||
+        l.contains('docker') ||
+        l.contains('mysql') ||
+        l.contains('mariadb') ||
+        l.contains('postgres') ||
+        l.contains('redis') ||
+        l.contains('ssh') ||
+        l.contains('cron') ||
+        l.contains('ufw') ||
+        l.contains('fail2ban') ||
+        l.contains('php') ||
+        l.contains('apache') ||
+        l.contains('caddy') ||
+        l.contains('vnc') ||
+        l.contains('cloudflared');
+  }
+
+  factory SystemdService.fromLine(String line) {
+    final match = RegExp(r'^(\S+\.service)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$').firstMatch(line.trim());
+    if (match != null) {
+      return SystemdService(
+        unit: match.group(1)!,
+        loadState: match.group(2)!,
+        activeState: match.group(3)!,
+        subState: match.group(4)!,
+        description: match.group(5) ?? '',
+      );
+    }
+    final parts = line.trim().split(RegExp(r'\s+'));
+    return SystemdService(
+      unit: parts.isNotEmpty ? parts[0] : line,
+      loadState: parts.length > 1 ? parts[1] : '',
+      activeState: parts.length > 2 ? parts[2] : '',
+      subState: parts.length > 3 ? parts[3] : '',
+      description: parts.length > 4 ? parts.sublist(4).join(' ') : '',
+    );
   }
 }
