@@ -47,11 +47,13 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
   bool _needsPassword = false;
 
   // Moveable Floating Control State
-  Offset _floatingPos = const Offset(16, 24);
+  Offset _floatingPos = const Offset(16, 12);
+  bool _toolbarMinimized = false;
   bool _controlsExpanded = false;
+  bool _isLandscape = false;
 
   // Display & Interaction Settings
-  VncInteractionMode _interactionMode = VncInteractionMode.trackpad;
+  VncInteractionMode _interactionMode = VncInteractionMode.touch;
   VncDisplayFit _displayFit = VncDisplayFit.fitDevice;
   double _mouseSensitivity = 1.4;
 
@@ -177,12 +179,35 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
 
   @override
   void dispose() {
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
     _tunnel?.close();
     _passwordController.dispose();
     _portController.dispose();
     _hiddenInputController.dispose();
     _hiddenInputFocusNode.dispose();
     super.dispose();
+  }
+
+  void _toggleOrientation() {
+    setState(() {
+      _isLandscape = !_isLandscape;
+    });
+    HapticFeedback.lightImpact();
+    if (_isLandscape) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+      ]);
+    }
   }
 
   // ────────────────── Keyboard Controls ──────────────────
@@ -208,37 +233,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     }
   }
 
-  void _cycleInteractionMode() {
-    HapticFeedback.selectionClick();
-    setState(() {
-      if (_interactionMode == VncInteractionMode.trackpad) {
-        _interactionMode = VncInteractionMode.touch;
-      } else if (_interactionMode == VncInteractionMode.touch) {
-        _interactionMode = VncInteractionMode.panZoom;
-      } else {
-        _interactionMode = VncInteractionMode.trackpad;
-      }
-    });
-    _canvasKey.currentState?.setInteractionMode(_interactionMode);
 
-    final modeName = _interactionMode == VncInteractionMode.trackpad
-        ? '🖱️ Trackpad Mode: 1-finger moves mouse, tap clicks, 2-fingers pan'
-        : _interactionMode == VncInteractionMode.touch
-            ? '👆 Touch Mode: tap directly on screen, 2-fingers pan'
-            : '✋ Pan Mode: 1-finger moves desktop screen freely';
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(modeName, style: const TextStyle(fontSize: 12)),
-          duration: const Duration(milliseconds: 1400),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xFF1E293B),
-        ),
-      );
-    }
-  }
 
   void _sendVncLogicalKey(LogicalKeyboardKey key) {
     HapticFeedback.selectionClick();
@@ -1357,285 +1352,287 @@ fi
           ),
         ),
 
-        // 3. Moveable Floating Control Capsule
+        // 3. Sleek Floating Glass Toolbar (Collapsible / RealVNC / Microsoft RDP style)
         Positioned(
-          left: _floatingPos.dx,
+          left: _toolbarMinimized ? null : _floatingPos.dx,
+          right: _toolbarMinimized ? 16 : null,
           top: _floatingPos.dy,
-          child: GestureDetector(
-            onPanUpdate: (details) {
-              setState(() {
-                final mq = MediaQuery.of(context).size;
-                final newX = (_floatingPos.dx + details.delta.dx).clamp(8.0, mq.width - 120.0);
-                final newY = (_floatingPos.dy + details.delta.dy).clamp(8.0, mq.height - 180.0);
-                _floatingPos = Offset(newX, newY);
-              });
-            },
-            child: Material(
-              color: Colors.transparent,
-              elevation: 8,
-              borderRadius: BorderRadius.circular(16),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0F172A).withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.5), width: 1.2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.6),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
+          child: _toolbarMinimized
+              ? InkWell(
+                  onTap: () => setState(() => _toolbarMinimized = false),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xE60F172A),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0x666366F1), width: 1.0),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.6),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Top Capsule Bar (Handle, Mode Badge, Quick Keyboard Toggle, Zoom Badge, Expand Toggle)
-                    InkWell(
-                      onTap: () => setState(() => _controlsExpanded = !_controlsExpanded),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(LucideIcons.gripHorizontal, size: 14, color: AppColors.textSecondary),
-                          const SizedBox(width: 6),
-                          GestureDetector(
-                            onTap: _cycleInteractionMode,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _interactionMode == VncInteractionMode.touch
-                                        ? LucideIcons.hand
-                                        : _interactionMode == VncInteractionMode.trackpad
-                                            ? LucideIcons.mousePointer
-                                            : LucideIcons.zoomIn,
-                                    size: 12,
-                                    color: AppColors.primary,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _interactionMode == VncInteractionMode.touch
-                                        ? 'Touch'
-                                        : _interactionMode == VncInteractionMode.trackpad
-                                            ? 'Mouse'
-                                            : 'Pan',
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _interactionMode == VncInteractionMode.touch
+                              ? LucideIcons.hand
+                              : _interactionMode == VncInteractionMode.trackpad
+                                  ? LucideIcons.mousePointer
+                                  : LucideIcons.move,
+                          size: 13,
+                          color: const Color(0xFF818CF8),
+                        ),
+                        const SizedBox(width: 5),
+                        const Text(
+                          'Controls',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : GestureDetector(
+                  onPanUpdate: (details) {
+                    setState(() {
+                      final mq = MediaQuery.of(context).size;
+                      final newX = (_floatingPos.dx + details.delta.dx).clamp(4.0, mq.width - 240.0);
+                      final newY = (_floatingPos.dy + details.delta.dy).clamp(4.0, mq.height - 100.0);
+                      _floatingPos = Offset(newX, newY);
+                    });
+                  },
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xEB0F172A),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: const Color(0x666366F1), width: 1.0),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.65),
+                              blurRadius: 14,
+                              offset: const Offset(0, 4),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          // Quick 1-tap soft keyboard toggle directly on capsule
-                          GestureDetector(
-                            onTap: _toggleSoftKeyboard,
-                            child: Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                color: _hiddenInputFocusNode.hasFocus
-                                    ? AppColors.primary
-                                    : const Color(0xFF1E293B),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Icon(
-                                LucideIcons.keyboard,
-                                size: 12,
-                                color: _hiddenInputFocusNode.hasFocus ? Colors.white : AppColors.textSecondary,
-                              ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(LucideIcons.gripVertical, size: 13, color: AppColors.textSecondary),
+                            const SizedBox(width: 2),
+                            // Direct Touch Mode
+                            _ToolbarSegment(
+                              label: 'Touch',
+                              icon: LucideIcons.hand,
+                              selected: _interactionMode == VncInteractionMode.touch,
+                              onTap: () {
+                                setState(() => _interactionMode = VncInteractionMode.touch);
+                                _canvasKey.currentState?.setInteractionMode(VncInteractionMode.touch);
+                              },
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          // Live zoom badge
-                          GestureDetector(
-                            onTap: () => _canvasKey.currentState?.resetZoom(),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1E293B),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                '${((_canvasKey.currentState?.currentZoomScale ?? 1.0) * 100).toInt()}%',
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textSecondary,
-                                  fontFamily: 'monospace',
+                            // Virtual Trackpad Mouse Mode
+                            _ToolbarSegment(
+                              label: 'Mouse',
+                              icon: LucideIcons.mousePointer,
+                              selected: _interactionMode == VncInteractionMode.trackpad,
+                              onTap: () {
+                                setState(() => _interactionMode = VncInteractionMode.trackpad);
+                                _canvasKey.currentState?.setInteractionMode(VncInteractionMode.trackpad);
+                              },
+                            ),
+                            // Move / Pan Viewport Mode
+                            _ToolbarSegment(
+                              label: 'Move',
+                              icon: LucideIcons.move,
+                              selected: _interactionMode == VncInteractionMode.panZoom,
+                              onTap: () {
+                                setState(() => _interactionMode = VncInteractionMode.panZoom);
+                                _canvasKey.currentState?.setInteractionMode(VncInteractionMode.panZoom);
+                              },
+                            ),
+                            Container(
+                              height: 16,
+                              width: 1,
+                              margin: const EdgeInsets.symmetric(horizontal: 4),
+                              color: const Color(0xFF334155),
+                            ),
+                            // Soft Keyboard button
+                            _ToolbarIconBtn(
+                              icon: LucideIcons.keyboard,
+                              active: _hiddenInputFocusNode.hasFocus,
+                              tooltip: 'Soft Keyboard',
+                              onTap: _toggleSoftKeyboard,
+                            ),
+                            // Landscape / Portrait Screen Rotate
+                            _ToolbarIconBtn(
+                              icon: _isLandscape ? LucideIcons.smartphone : LucideIcons.screenShare,
+                              tooltip: _isLandscape ? 'Portrait Mode' : 'Landscape Mode (Full Wide)',
+                              onTap: _toggleOrientation,
+                            ),
+                            // Zoom reset badge
+                            GestureDetector(
+                              onTap: () => _canvasKey.currentState?.resetZoom(),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF1E293B),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '${((_canvasKey.currentState?.currentZoomScale ?? 1.0) * 100).toInt()}%',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF818CF8),
+                                    fontFamily: 'monospace',
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            _controlsExpanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
-                            size: 14,
-                            color: AppColors.textSecondary,
-                          ),
-                        ],
+                            const SizedBox(width: 2),
+                            // More Controls Drawer button
+                            _ToolbarIconBtn(
+                              icon: _controlsExpanded ? LucideIcons.chevronUp : LucideIcons.moreHorizontal,
+                              active: _controlsExpanded,
+                              tooltip: 'More Controls',
+                              onTap: () => setState(() => _controlsExpanded = !_controlsExpanded),
+                            ),
+                            // Hide Toolbar
+                            _ToolbarIconBtn(
+                              icon: LucideIcons.eyeOff,
+                              tooltip: 'Hide Toolbar',
+                              onTap: () => setState(() => _toolbarMinimized = true),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
 
-                    // Expanded Controls Panel
-                    if (_controlsExpanded) ...[
-                      const SizedBox(height: 8),
-
-                      // 1. Interaction Mode Switcher
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _MiniBtn(
-                            label: 'Touch',
-                            icon: LucideIcons.hand,
-                            active: _interactionMode == VncInteractionMode.touch,
-                            onTap: () {
-                              setState(() => _interactionMode = VncInteractionMode.touch);
-                              _canvasKey.currentState?.setInteractionMode(VncInteractionMode.touch);
-                            },
+                      // Dropdown Drawer (when expanded)
+                      if (_controlsExpanded)
+                        Container(
+                          margin: const EdgeInsets.only(top: 6),
+                          constraints: const BoxConstraints(maxWidth: 390),
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xF50F172A),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0x666366F1), width: 1.0),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.7),
+                                blurRadius: 18,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
                           ),
-                          _MiniBtn(
-                            label: 'Mouse',
-                            icon: LucideIcons.mousePointer,
-                            active: _interactionMode == VncInteractionMode.trackpad,
-                            onTap: () {
-                              setState(() => _interactionMode = VncInteractionMode.trackpad);
-                              _canvasKey.currentState?.setInteractionMode(VncInteractionMode.trackpad);
-                            },
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Mouse Clicks Row
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    _PanelBtn(label: 'Left Click', onTap: () => _canvasKey.currentState?.sendClick()),
+                                    _PanelBtn(label: 'Right Click', highlight: true, onTap: () => _canvasKey.currentState?.sendClick(rightClick: true)),
+                                    _PanelBtn(label: 'Middle', onTap: () => _canvasKey.currentState?.sendClick(middleClick: true)),
+                                    _PanelBtn(label: 'Double (2x)', onTap: () => _canvasKey.currentState?.sendClick(doubleClick: true)),
+                                    _PanelBtn(
+                                      label: '🔒 Lock',
+                                      active: _canvasKey.currentState?.isDragLocked ?? false,
+                                      onTap: () {
+                                        _canvasKey.currentState?.toggleDragLock();
+                                        setState(() {});
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              // Scroll & Zoom Row
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    _PanelBtn(label: '▲ Scroll', onTap: () => _canvasKey.currentState?.sendScroll(up: true)),
+                                    _PanelBtn(label: '▼ Scroll', onTap: () => _canvasKey.currentState?.sendScroll(up: false)),
+                                    _PanelBtn(label: '🔍 Fit', onTap: () => _canvasKey.currentState?.resetZoom()),
+                                    _PanelBtn(label: '1:1', onTap: () => _canvasKey.currentState?.zoomTo(1.0)),
+                                    _PanelBtn(label: '➕ Zoom', onTap: () => _canvasKey.currentState?.zoomIn()),
+                                    _PanelBtn(label: '➖ Zoom', onTap: () => _canvasKey.currentState?.zoomOut()),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              // System Signals Row
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    _PanelBtn(label: 'Ctrl+Alt+Del', onTap: _sendCtrlAltDel),
+                                    _PanelBtn(label: 'Super / Win', onTap: _sendSuperKey),
+                                    _PanelBtn(label: 'Alt+Tab', onTap: _sendAltTab),
+                                    _PanelBtn(label: 'Esc', onTap: () => _sendSpecialKey('Escape')),
+                                    _PanelBtn(label: 'Alt+F4', onTap: _sendAltF4),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              // Utility & Resolution Row
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    _PanelBtn(
+                                      label: '📱 Match Screen',
+                                      icon: LucideIcons.smartphone,
+                                      highlight: true,
+                                      onTap: _matchDeviceScreenResolution,
+                                    ),
+                                    _PanelBtn(
+                                      label: 'Resolutions',
+                                      icon: LucideIcons.monitor,
+                                      onTap: _showDisplayAndResolutionSheet,
+                                    ),
+                                    _PanelBtn(
+                                      label: 'Fn Bar',
+                                      icon: LucideIcons.panelBottomOpen,
+                                      active: _showAccessoryBar,
+                                      onTap: () => setState(() => _showAccessoryBar = !_showAccessoryBar),
+                                    ),
+                                    _PanelBtn(
+                                      label: 'Paste',
+                                      icon: LucideIcons.clipboardPaste,
+                                      onTap: _showClipboardInspector,
+                                    ),
+                                    _PanelBtn(
+                                      label: 'Signals',
+                                      icon: LucideIcons.shieldAlert,
+                                      onTap: _showSystemSignalsSheet,
+                                    ),
+                                    _PanelBtn(
+                                      label: 'Settings',
+                                      icon: LucideIcons.settings2,
+                                      onTap: _showSettingsSheet,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          _MiniBtn(
-                            label: 'Pan/Zoom',
-                            icon: LucideIcons.zoomIn,
-                            active: _interactionMode == VncInteractionMode.panZoom,
-                            onTap: () {
-                              setState(() => _interactionMode = VncInteractionMode.panZoom);
-                              _canvasKey.currentState?.setInteractionMode(VncInteractionMode.panZoom);
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-
-                      // 2. Mouse Clicks & Wheel Row
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _MiniBtn(
-                            label: 'Left',
-                            onTap: () => _canvasKey.currentState?.sendClick(),
-                          ),
-                          _MiniBtn(
-                            label: 'Right',
-                            highlight: true,
-                            onTap: () => _canvasKey.currentState?.sendClick(rightClick: true),
-                          ),
-                          _MiniBtn(
-                            label: 'Middle',
-                            onTap: () => _canvasKey.currentState?.sendClick(middleClick: true),
-                          ),
-                          _MiniBtn(
-                            label: '2x',
-                            onTap: () => _canvasKey.currentState?.sendClick(doubleClick: true),
-                          ),
-                          _MiniBtn(
-                            label: '🔒 Lock',
-                            active: _canvasKey.currentState?.isDragLocked ?? false,
-                            onTap: () {
-                              _canvasKey.currentState?.toggleDragLock();
-                              setState(() {});
-                            },
-                          ),
-                          _MiniBtn(
-                            label: '▲',
-                            onTap: () => _canvasKey.currentState?.sendScroll(up: true),
-                          ),
-                          _MiniBtn(
-                            label: '▼',
-                            onTap: () => _canvasKey.currentState?.sendScroll(up: false),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-
-                      // 3. Zoom Controls Row (Zoom Out, 100%, Zoom In, Fit)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _MiniBtn(
-                            label: '➖',
-                            onTap: () => _canvasKey.currentState?.zoomOut(),
-                          ),
-                          _MiniBtn(
-                            label: '1:1 (100%)',
-                            onTap: () => _canvasKey.currentState?.zoomTo(1.0),
-                          ),
-                          _MiniBtn(
-                            label: '➕',
-                            onTap: () => _canvasKey.currentState?.zoomIn(),
-                          ),
-                          _MiniBtn(
-                            label: 'Fit Screen',
-                            highlight: true,
-                            onTap: () => _canvasKey.currentState?.resetZoom(),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-
-                      // 4. Quick Tools Row
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _MiniIconBtn(
-                            icon: LucideIcons.keyboard,
-                            tooltip: 'Keyboard',
-                            onTap: _toggleSoftKeyboard,
-                          ),
-                          _MiniIconBtn(
-                            icon: _showAccessoryBar ? LucideIcons.panelBottomClose : LucideIcons.panelBottomOpen,
-                            tooltip: 'Accessory Fn Bar',
-                            onTap: () => setState(() => _showAccessoryBar = !_showAccessoryBar),
-                          ),
-                          _MiniIconBtn(
-                            icon: LucideIcons.monitor,
-                            tooltip: 'Remote Resolution',
-                            onTap: _showDisplayAndResolutionSheet,
-                          ),
-                          _MiniIconBtn(
-                            icon: LucideIcons.clipboardPaste,
-                            tooltip: 'Paste Inspector',
-                            onTap: _showClipboardInspector,
-                          ),
-                          _MiniIconBtn(
-                            icon: LucideIcons.shieldAlert,
-                            tooltip: 'Signals',
-                            onTap: _showSystemSignalsSheet,
-                          ),
-                          _MiniIconBtn(
-                            icon: LucideIcons.settings2,
-                            tooltip: 'Settings',
-                            onTap: _showSettingsSheet,
-                          ),
-                        ],
-                      ),
+                        ),
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          ),
         ),
 
         // 4. Docked Accessory Keyboard Bar (Lifts smoothly above Android soft keyboard)
@@ -1662,141 +1659,23 @@ fi
             ),
           ),
 
-        // ── Fixed Bottom Mouse Button Bar ──
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: keyboardHeight > 0
-              ? keyboardHeight + (_showAccessoryBar ? 84 : 0)
-              : 0,
-          child: Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF090D16).withValues(alpha: 0.96),
-              border: Border(top: BorderSide(color: AppColors.borderOf(context), width: 0.8)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.5),
-                  blurRadius: 10,
-                  offset: const Offset(0, -2),
-                ),
-              ],
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _MouseBarBtn(
-                  label: 'Left',
-                  icon: LucideIcons.mouse,
-                  onTap: () => _canvasKey.currentState?.sendClick(),
-                  onLongPress: () => _canvasKey.currentState?.sendClick(doubleClick: true),
-                ),
-                _MouseBarBtn(
-                  label: 'Right',
-                  icon: LucideIcons.mousePointerClick,
-                  onTap: () => _canvasKey.currentState?.sendClick(rightClick: true),
-                ),
-                _MouseBarBtn(
-                  label: 'Mid',
-                  onTap: () => _canvasKey.currentState?.sendClick(middleClick: true),
-                ),
-                _MouseBarBtn(
-                  label: '2x',
-                  onTap: () => _canvasKey.currentState?.sendClick(doubleClick: true),
-                ),
-                _MouseBarBtn(
-                  label: 'Lock',
-                  icon: LucideIcons.lock,
-                  active: _canvasKey.currentState?.isDragLocked ?? false,
-                  onTap: () {
-                    _canvasKey.currentState?.toggleDragLock();
-                    setState(() {});
-                  },
-                ),
-                _MouseBarBtn(
-                  label: '▲',
-                  onTap: () => _canvasKey.currentState?.sendScroll(up: true),
-                ),
-                _MouseBarBtn(
-                  label: '▼',
-                  onTap: () => _canvasKey.currentState?.sendScroll(up: false),
-                ),
-                // Mode Toggle (Touch / Trackpad / Pan)
-                InkWell(
-                  onTap: _cycleInteractionMode,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.6), width: 0.8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _interactionMode == VncInteractionMode.touch
-                              ? LucideIcons.hand
-                              : _interactionMode == VncInteractionMode.trackpad
-                                  ? LucideIcons.mousePointer
-                                  : LucideIcons.zoomIn,
-                          size: 12,
-                          color: AppColors.primary,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          _interactionMode == VncInteractionMode.touch
-                              ? 'Touch'
-                              : _interactionMode == VncInteractionMode.trackpad
-                                  ? 'Mouse'
-                                  : 'Pan',
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                // Keyboard Toggle
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  icon: Icon(
-                    LucideIcons.keyboard,
-                    size: 16,
-                    color: _hiddenInputFocusNode.hasFocus ? AppColors.primary : AppColors.textSecondary,
-                  ),
-                  tooltip: 'Toggle Soft Keyboard',
-                  onPressed: _toggleSoftKeyboard,
-                ),
-              ],
-            ),
-          ),
-        ),
       ],
     );
   }
 }
 
-class _MouseBarBtn extends StatelessWidget {
-  const _MouseBarBtn({
+class _ToolbarSegment extends StatelessWidget {
+  const _ToolbarSegment({
     required this.label,
-    this.icon,
-    this.active = false,
+    required this.icon,
+    required this.selected,
     required this.onTap,
-    this.onLongPress,
   });
 
   final String label;
-  final IconData? icon;
-  final bool active;
+  final IconData icon;
+  final bool selected;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -1805,36 +1684,29 @@ class _MouseBarBtn extends StatelessWidget {
         HapticFeedback.selectionClick();
         onTap();
       },
-      onLongPress: onLongPress != null
-          ? () {
-              HapticFeedback.mediumImpact();
-              onLongPress!();
-            }
-          : null,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          color: active ? AppColors.primary : const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: active ? AppColors.primary : const Color(0xFF334155),
-            width: 0.8,
-          ),
+          color: selected ? AppColors.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (icon != null) ...[
-              Icon(icon, size: 12, color: active ? Colors.white : const Color(0xFF94A3B8)),
-              const SizedBox(width: 3),
-            ],
+            Icon(
+              icon,
+              size: 13,
+              color: selected ? Colors.white : const Color(0xFF94A3B8),
+            ),
+            const SizedBox(width: 4),
             Text(
               label,
               style: TextStyle(
                 fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: active ? Colors.white : const Color(0xFFE2E8F0),
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? Colors.white : const Color(0xFFCBD5E1),
               ),
             ),
           ],
@@ -1844,8 +1716,49 @@ class _MouseBarBtn extends StatelessWidget {
   }
 }
 
-class _MiniBtn extends StatelessWidget {
-  const _MiniBtn({
+class _ToolbarIconBtn extends StatelessWidget {
+  const _ToolbarIconBtn({
+    required this.icon,
+    this.active = false,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final bool active;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.lightImpact();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.all(5),
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: active ? AppColors.primary.withValues(alpha: 0.3) : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(
+            icon,
+            size: 15,
+            color: active ? const Color(0xFF818CF8) : const Color(0xFF94A3B8),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PanelBtn extends StatelessWidget {
+  const _PanelBtn({
     required this.label,
     this.icon,
     this.active = false,
@@ -1862,11 +1775,14 @@ class _MiniBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      onTap: onTap,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
       borderRadius: BorderRadius.circular(6),
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
           color: active
               ? AppColors.primary
@@ -1887,20 +1803,27 @@ class _MiniBtn extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(icon, size: 11, color: active ? Colors.white : AppColors.textSecondary),
-              const SizedBox(width: 3),
+              Icon(
+                icon,
+                size: 12,
+                color: active
+                    ? Colors.white
+                    : highlight
+                        ? const Color(0xFF818CF8)
+                        : const Color(0xFF94A3B8),
+              ),
+              const SizedBox(width: 4),
             ],
             Text(
               label,
               style: TextStyle(
-                fontSize: 10.5,
+                fontSize: 11,
                 fontWeight: active || highlight ? FontWeight.w700 : FontWeight.w500,
                 color: active
                     ? Colors.white
                     : highlight
                         ? const Color(0xFF818CF8)
-                        : AppColors.textPrimary,
-                fontFamily: 'monospace',
+                        : const Color(0xFFE2E8F0),
               ),
             ),
           ],
@@ -1910,38 +1833,7 @@ class _MiniBtn extends StatelessWidget {
   }
 }
 
-class _MiniIconBtn extends StatelessWidget {
-  const _MiniIconBtn({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
 
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          padding: const EdgeInsets.all(5),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: const Color(0xFF334155), width: 0.8),
-          ),
-          child: Icon(icon, size: 14, color: AppColors.textSecondary),
-        ),
-      ),
-    );
-  }
-}
 
 class _ResChip extends StatelessWidget {
   const _ResChip({

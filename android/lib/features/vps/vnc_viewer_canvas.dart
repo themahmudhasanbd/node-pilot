@@ -397,15 +397,23 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     );
   }
 
-  void sendClick({bool rightClick = false, bool doubleClick = false, bool middleClick = false}) {
+  void sendClick({
+    int? atX,
+    int? atY,
+    bool rightClick = false,
+    bool doubleClick = false,
+    bool middleClick = false,
+  }) {
     HapticFeedback.lightImpact();
-    final px = _cursorX.toInt();
-    final py = _cursorY.toInt();
+    final px = atX ?? _cursorX.toInt();
+    final py = atY ?? _cursorY.toInt();
+    _cursorX = px.toDouble();
+    _cursorY = py.toDouble();
     _requestFrameUpdate();
 
     if (rightClick) {
       sendPointer(x: px, y: py, button3Down: true);
-      Future.delayed(const Duration(milliseconds: 50), () {
+      Future.delayed(const Duration(milliseconds: 60), () {
         sendPointer(x: px, y: py, button3Down: false);
       });
       return;
@@ -413,19 +421,19 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
     if (middleClick) {
       sendPointer(x: px, y: py, button2Down: true);
-      Future.delayed(const Duration(milliseconds: 50), () {
+      Future.delayed(const Duration(milliseconds: 60), () {
         sendPointer(x: px, y: py, button2Down: false);
       });
       return;
     }
 
     sendPointer(x: px, y: py, button1Down: true);
-    Future.delayed(const Duration(milliseconds: 50), () {
+    Future.delayed(const Duration(milliseconds: 60), () {
       sendPointer(x: px, y: py, button1Down: false);
       if (doubleClick) {
-        Future.delayed(const Duration(milliseconds: 60), () {
+        Future.delayed(const Duration(milliseconds: 80), () {
           sendPointer(x: px, y: py, button1Down: true);
-          Future.delayed(const Duration(milliseconds: 50), () {
+          Future.delayed(const Duration(milliseconds: 60), () {
             sendPointer(x: px, y: py, button1Down: false);
           });
         });
@@ -486,13 +494,14 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   Offset? _toRemoteCoords(Offset viewportPos, Size canvasSize, Size viewportSize) {
     final scenePoint = _transformationController.toScene(viewportPos);
 
-    final double offsetX = (viewportSize.width > canvasSize.width) ? (viewportSize.width - canvasSize.width) / 2 : 0.0;
-    final double offsetY = (viewportSize.height > canvasSize.height) ? (viewportSize.height - canvasSize.height) / 2 : 0.0;
+    final double canvasLeft = (viewportSize.width - canvasSize.width) / 2;
+    final double canvasTop = (viewportSize.height - canvasSize.height) / 2;
 
-    final double localX = scenePoint.dx - offsetX;
-    final double localY = scenePoint.dy - offsetY;
+    final double localX = scenePoint.dx - canvasLeft;
+    final double localY = scenePoint.dy - canvasTop;
 
-    if (localX < 0 || localX > canvasSize.width || localY < 0 || localY > canvasSize.height) {
+    // Tolerance of 24 pixels so edge clicks (like taskbars and menu bars) don't get dropped
+    if (localX < -24 || localX > canvasSize.width + 24 || localY < -24 || localY > canvasSize.height + 24) {
       return null;
     }
 
@@ -517,19 +526,32 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
       if (_currentMode == VncInteractionMode.touch) {
         _longPressTimer?.cancel();
+        final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
+        if (remotePos != null) {
+          _cursorX = remotePos.dx;
+          _cursorY = remotePos.dy;
+          sendPointer(x: remotePos.dx.toInt(), y: remotePos.dy.toInt(), button1Down: false);
+        }
+
         _longPressTimer = Timer(const Duration(milliseconds: 450), () {
           if (_activePointers.length == 1 && !_isSingleFingerDragging && mounted) {
             HapticFeedback.mediumImpact();
-            final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
-            if (remotePos != null) {
-              _cursorX = remotePos.dx;
-              _cursorY = remotePos.dy;
-              sendClick(rightClick: true);
+            final currRemote = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
+            if (currRemote != null) {
+              sendClick(atX: currRemote.dx.toInt(), atY: currRemote.dy.toInt(), rightClick: true);
             }
           }
         });
+      } else if (_currentMode == VncInteractionMode.trackpad) {
+        _longPressTimer?.cancel();
+        _longPressTimer = Timer(const Duration(milliseconds: 450), () {
+          if (_activePointers.length == 1 && mounted) {
+            HapticFeedback.mediumImpact();
+            sendClick(rightClick: true);
+          }
+        });
       }
-    } else if (_activePointers.length == 2) {
+    } else if (_activePointers.length >= 2) {
       _longPressTimer?.cancel();
       _twoFingerDownTime = DateTime.now();
       _twoFingerDownPos = event.localPosition;
@@ -545,7 +567,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   void _handlePointerMove(PointerMoveEvent event, Size canvasSize, Size viewportSize) {
     if (_activePointers.length == 1) {
       final dist = _singleTapDownPos != null ? (event.localPosition - _singleTapDownPos!).distance : 0.0;
-      if (dist > 14) {
+      if (dist > 10) {
         _longPressTimer?.cancel();
       }
 
@@ -555,19 +577,22 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       }
 
       if (_currentMode == VncInteractionMode.touch) {
-        // Direct Touch mode: single finger taps / drags remote elements directly (never pans screen)
-        if (_isDragLocked || _isSingleFingerDragging || dist > 18) {
+        // Direct Touch mode: 1-finger drag moves the remote cursor with button1Down = true (drags window / text selection)
+        if (_isDragLocked || _isSingleFingerDragging || dist > 12) {
           _isSingleFingerDragging = true;
           final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
           if (remotePos != null) {
             _cursorX = remotePos.dx;
             _cursorY = remotePos.dy;
-            sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: true);
+            final now = DateTime.now();
+            if (_lastPointerSendTime == null || now.difference(_lastPointerSendTime!).inMilliseconds >= 16) {
+              _lastPointerSendTime = now;
+              sendPointer(x: remotePos.dx.toInt(), y: remotePos.dy.toInt(), button1Down: true);
+            }
           }
         }
       } else if (_currentMode == VncInteractionMode.trackpad) {
         // Virtual Trackpad mode: single finger moves mouse cursor across desktop smoothly
-        // Screen frame stays COMPLETELY fixed in place!
         _cursorX = (_cursorX + event.localDelta.dx * widget.mouseSensitivity).clamp(0.0, _remoteWidth - 1.0);
         _cursorY = (_cursorY + event.localDelta.dy * widget.mouseSensitivity).clamp(0.0, _remoteHeight - 1.0);
 
@@ -582,22 +607,24 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         }
       }
     } else if (_activePointers.length >= 2) {
-      if (_twoFingerDownPos != null && (event.localPosition - _twoFingerDownPos!).distance > 16) {
+      if (_twoFingerDownPos != null && (event.localPosition - _twoFingerDownPos!).distance > 12) {
         _twoFingerMoved = true;
       }
       if (_currentMode == VncInteractionMode.trackpad) {
         // Two-finger gesture: vertical swipe scrolls mouse wheel, otherwise pans desktop viewport
-        if (event.localDelta.dy.abs() > 3.5 && event.localDelta.dx.abs() < 5.0) {
+        if (event.localDelta.dy.abs() > 3.0 && event.localDelta.dx.abs() < 5.0) {
           sendScroll(up: event.localDelta.dy < 0);
         } else {
           final matrix = _transformationController.value.clone();
-          matrix.translate(event.localDelta.dx, event.localDelta.dy);
+          matrix.storage[12] += event.localDelta.dx / _activePointers.length;
+          matrix.storage[13] += event.localDelta.dy / _activePointers.length;
           _transformationController.value = matrix;
         }
       } else if (_currentMode == VncInteractionMode.touch) {
-        // In Touch mode, two fingers pan the desktop canvas
+        // In Touch mode, two fingers pan the desktop canvas smoothly
         final matrix = _transformationController.value.clone();
-        matrix.translate(event.localDelta.dx, event.localDelta.dy);
+        matrix.storage[12] += event.localDelta.dx / _activePointers.length;
+        matrix.storage[13] += event.localDelta.dy / _activePointers.length;
         _transformationController.value = matrix;
       }
     }
@@ -614,19 +641,16 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       if (_isSingleFingerDragging) {
         _isSingleFingerDragging = false;
         sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
-      } else if (dist < 18 && elapsed < 380) {
+      } else if (dist < 14 && elapsed < 350) {
         if (_currentMode == VncInteractionMode.trackpad) {
-          // Trackpad tap: Left click at the CURRENT mouse cursor position!
-          // NEVER jump the cursor to where the finger tapped!
+          // Trackpad tap: Left click at the CURRENT mouse cursor position
           final isDouble = _lastTapUpTime != null &&
-              now.difference(_lastTapUpTime!).inMilliseconds < 320;
+              now.difference(_lastTapUpTime!).inMilliseconds < 300;
 
           if (isDouble) {
-            HapticFeedback.lightImpact();
             sendClick(doubleClick: true);
             _lastTapUpTime = null;
           } else {
-            HapticFeedback.selectionClick();
             sendClick();
             _lastTapUpTime = now;
           }
@@ -634,22 +658,17 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           // Direct Touch: Tap at exact remote pixel
           final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
           if (remotePos != null) {
-            _cursorX = remotePos.dx;
-            _cursorY = remotePos.dy;
-
             final isDouble = _lastTapUpTime != null &&
-                now.difference(_lastTapUpTime!).inMilliseconds < 320 &&
+                now.difference(_lastTapUpTime!).inMilliseconds < 300 &&
                 _lastTapUpPos != null &&
-                (event.localPosition - _lastTapUpPos!).distance < 30;
+                (event.localPosition - _lastTapUpPos!).distance < 25;
 
             if (isDouble) {
-              HapticFeedback.lightImpact();
-              sendClick(doubleClick: true);
+              sendClick(atX: remotePos.dx.toInt(), atY: remotePos.dy.toInt(), doubleClick: true);
               _lastTapUpTime = null;
               _lastTapUpPos = null;
             } else {
-              HapticFeedback.selectionClick();
-              sendClick();
+              sendClick(atX: remotePos.dx.toInt(), atY: remotePos.dy.toInt());
               _lastTapUpTime = now;
               _lastTapUpPos = event.localPosition;
             }
@@ -661,7 +680,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     } else if (_activePointers.length == 2) {
       if (!_twoFingerMoved && _twoFingerDownTime != null) {
         final elapsed = DateTime.now().difference(_twoFingerDownTime!).inMilliseconds;
-        if (elapsed < 350) {
+        if (elapsed < 300) {
           HapticFeedback.mediumImpact();
           sendClick(rightClick: true);
         }
@@ -725,76 +744,27 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           ),
         );
 
-        return Stack(
-          children: [
-            Listener(
-              behavior: HitTestBehavior.translucent,
-              onPointerDown: (e) => _handlePointerDown(e, canvasSize, viewportSize),
-              onPointerMove: (e) => _handlePointerMove(e, canvasSize, viewportSize),
-              onPointerUp: (e) => _handlePointerUp(e, canvasSize, viewportSize),
-              onPointerCancel: _handlePointerCancel,
-              child: InteractiveViewer(
-                transformationController: _transformationController,
-                minScale: 0.8,
-                maxScale: 8.0,
-                // In Trackpad or Touch mode, single finger NEVER pans the viewport!
-                // Pan is only enabled when user explicitly activates PanZoom mode, or uses 2 fingers
-                panEnabled: _currentMode == VncInteractionMode.panZoom,
-                scaleEnabled: true,
-                boundaryMargin: const EdgeInsets.all(400),
-                child: SizedBox(
-                  width: screenWidth,
-                  height: screenHeight,
-                  child: canvasWidget,
-                ),
-              ),
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (e) => _handlePointerDown(e, canvasSize, viewportSize),
+          onPointerMove: (e) => _handlePointerMove(e, canvasSize, viewportSize),
+          onPointerUp: (e) => _handlePointerUp(e, canvasSize, viewportSize),
+          onPointerCancel: _handlePointerCancel,
+          child: InteractiveViewer(
+            transformationController: _transformationController,
+            minScale: 0.8,
+            maxScale: 8.0,
+            // In Trackpad or Touch mode, single finger NEVER pans the viewport!
+            // Pan is only enabled when user explicitly activates PanZoom mode, or uses 2 fingers
+            panEnabled: _currentMode == VncInteractionMode.panZoom,
+            scaleEnabled: true,
+            boundaryMargin: const EdgeInsets.all(400),
+            child: SizedBox(
+              width: screenWidth,
+              height: screenHeight,
+              child: canvasWidget,
             ),
-
-            // ── Right-Side Manual Touch Scrollbar ──
-            Positioned(
-              right: 0,
-              top: 80,
-              bottom: 120,
-              width: 30,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onVerticalDragUpdate: (details) {
-                  if (details.delta.dy.abs() < 1.0) return;
-                  final up = details.delta.dy < 0;
-                  sendScroll(up: up);
-                },
-                child: Container(
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A).withValues(alpha: 0.85),
-                    borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
-                    border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.4), width: 0.8),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Padding(
-                        padding: EdgeInsets.only(top: 6),
-                        child: Icon(Icons.arrow_drop_up, size: 18, color: Color(0xFF94A3B8)),
-                      ),
-                      Container(
-                        width: 4,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF6366F1),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 6),
-                        child: Icon(Icons.arrow_drop_down, size: 18, color: Color(0xFF94A3B8)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
+          ),
         );
       },
     );
