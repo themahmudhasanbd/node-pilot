@@ -300,8 +300,8 @@ class _ServerCardState extends State<_ServerCard> {
       builder: (ctx) => Container(
         decoration: BoxDecoration(
           color: AppColors.surfaceOf(context),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          border: Border.all(color: AppColors.borderOf(context), width: 1),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          boxShadow: AppColors.shadowOf(context, elevation: 2.5),
         ),
         child: SafeArea(
           child: Column(
@@ -448,8 +448,8 @@ class _ServerCardState extends State<_ServerCard> {
     return Container(
       decoration: BoxDecoration(
         color: cardColor,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor, width: 1),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: AppColors.shadowOf(context, elevation: 1.2),
       ),
       child: Material(
         color: Colors.transparent,
@@ -699,8 +699,8 @@ class _AddServerSheetState extends ConsumerState<AddServerSheet> {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surfaceOf(context),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        border: Border.all(color: AppColors.borderOf(context), width: 1),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        boxShadow: AppColors.shadowOf(context, elevation: 2.5),
       ),
       padding: EdgeInsets.fromLTRB(
           20, 16, 20, MediaQuery.of(context).viewInsets.bottom + 24),
@@ -988,8 +988,8 @@ class _EditServerSheetState extends ConsumerState<EditServerSheet> {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surfaceOf(context),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        border: Border.all(color: AppColors.borderOf(context), width: 1),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        boxShadow: AppColors.shadowOf(context, elevation: 2.5),
       ),
       padding: EdgeInsets.fromLTRB(
           20, 16, 20, MediaQuery.of(context).viewInsets.bottom + 24),

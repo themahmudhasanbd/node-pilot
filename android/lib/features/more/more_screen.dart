@@ -647,8 +647,8 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.cardOf(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.borderOf(context), width: 1),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: AppColors.shadowOf(context, elevation: 1.0),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -1,7 +1,7 @@
 name: remotevps
 description: "RemoteVPS — Manage your VPS servers from your pocket via SSH."
 publish_to: 'none'
-version: 0.2.0+11
+version: 0.2.1+12
 
 environment:
   sdk: ^3.13.4
@@ -26,6 +26,7 @@ dependencies:
   local_auth: ^3.0.2
   crypto: ^3.0.8
   flutter_local_notifications: 17.2.4
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:
@@ -34,3 +35,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans-Regular.ttf
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-Regular.ttf

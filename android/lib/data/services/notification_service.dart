@@ -13,6 +13,10 @@ class NotificationService {
   static const String _kTerminalChannelName = 'Terminal Sessions';
   static const String _kTerminalChannelDesc = 'Ongoing active SSH terminal sessions';
 
+  static const String _kTransferChannelId = 'remotevps_transfer_channel';
+  static const String _kTransferChannelName = 'File Transfers';
+  static const String _kTransferChannelDesc = 'Background SFTP download and upload progress';
+
   Future<void> init() async {
     if (_initialized) return;
 
@@ -115,6 +119,95 @@ class NotificationService {
       );
     } catch (e) {
       debugPrint('Error updating terminal notification: $e');
+    }
+  }
+
+  /// Shows an ongoing foreground notification while a file transfer (download/upload) is running in the background.
+  Future<void> showTransferNotification({
+    required int id,
+    required String title,
+    required String message,
+    int? progress,
+    int? maxProgress,
+  }) async {
+    if (!_initialized) await init();
+
+    final showProgress = progress != null && maxProgress != null && maxProgress > 0;
+
+    final androidDetails = AndroidNotificationDetails(
+      _kTransferChannelId,
+      _kTransferChannelName,
+      channelDescription: _kTransferChannelDesc,
+      importance: Importance.low,
+      priority: Priority.low,
+      ongoing: true,
+      autoCancel: false,
+      showWhen: true,
+      showProgress: showProgress,
+      maxProgress: maxProgress ?? 0,
+      progress: progress ?? 0,
+      indeterminate: !showProgress,
+      category: AndroidNotificationCategory.progress,
+      icon: '@mipmap/ic_launcher',
+    );
+
+    final details = NotificationDetails(android: androidDetails);
+
+    try {
+      await _plugin.show(
+        id,
+        title,
+        message,
+        details,
+        payload: 'transfer_$id',
+      );
+    } catch (e) {
+      debugPrint('Error showing transfer notification: $e');
+    }
+  }
+
+  /// Shows a completed transfer notification that user can dismiss.
+  Future<void> showTransferCompleteNotification({
+    required int id,
+    required String title,
+    required String message,
+  }) async {
+    if (!_initialized) await init();
+
+    final androidDetails = const AndroidNotificationDetails(
+      _kTransferChannelId,
+      _kTransferChannelName,
+      channelDescription: _kTransferChannelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      ongoing: false,
+      autoCancel: true,
+      showWhen: true,
+      category: AndroidNotificationCategory.status,
+      icon: '@mipmap/ic_launcher',
+    );
+
+    final details = NotificationDetails(android: androidDetails);
+
+    try {
+      await _plugin.show(
+        id,
+        title,
+        message,
+        details,
+        payload: 'transfer_done_$id',
+      );
+    } catch (e) {
+      debugPrint('Error showing transfer complete notification: $e');
+    }
+  }
+
+  /// Cancels any specific notification by ID
+  Future<void> cancelNotification(int id) async {
+    try {
+      await _plugin.cancel(id);
+    } catch (e) {
+      debugPrint('Error cancelling notification $id: $e');
     }
   }
 

@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use, prefer_const_constructors_in_immutables
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -282,29 +283,132 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     }
   }
 
-  Future<void> _pasteClipboard() async {
+  Future<void> _showClipboardInspector() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (data?.text != null && data!.text!.isNotEmpty) {
-      await _sendTextDirect(data.text!);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Pasted ${data.text!.length} characters to remote desktop'),
-            duration: const Duration(seconds: 1),
-            backgroundColor: const Color(0xFF10B981),
-          ),
-        );
-      }
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Clipboard is empty'),
-            duration: Duration(seconds: 1),
-          ),
-        );
-      }
-    }
+    final clipText = data?.text ?? '';
+
+    if (!mounted) return;
+
+    final controller = TextEditingController(text: clipText);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceOf(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          left: 18,
+          right: 18,
+          top: 14,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.borderOf(context),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(LucideIcons.clipboardCheck, size: 20, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Text(
+                  'Remote Desktop Clipboard Inspector',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimaryOf(context),
+                  ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '${clipText.length} chars',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primary,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Inspect and edit text payload before typing into remote desktop.',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondaryOf(context)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              maxLines: 5,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 12.5,
+                color: AppColors.textPrimaryOf(context),
+              ),
+              decoration: InputDecoration(
+                hintText: clipText.isEmpty ? 'Clipboard is currently empty' : null,
+                filled: true,
+                fillColor: AppColors.cardOf(context),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel'),
+                ),
+                const Spacer(),
+                FilledButton.icon(
+                  onPressed: () {
+                    final textToSend = controller.text;
+                    Navigator.pop(ctx);
+                    if (textToSend.isNotEmpty) {
+                      _sendTextDirect(textToSend);
+                      _syncToRemoteClipboard(textToSend);
+                    }
+                  },
+                  icon: const Icon(LucideIcons.send, size: 14),
+                  label: const Text('Inject into Desktop'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _syncToRemoteClipboard(String text) async {
+    try {
+      final ssh = ref.read(sshServiceProvider);
+      final b64 = base64Encode(utf8.encode(text));
+      await ssh.exec(
+        widget.profile,
+        'export DISPLAY=:${_activePort - 5900}; echo "$b64" | base64 -d | (xclip -selection clipboard 2>/dev/null || xsel -b -i 2>/dev/null || cat > /dev/null)',
+      );
+    } catch (_) {}
   }
 
   void _toggleSoftKeyboard() {
@@ -914,6 +1018,13 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
               displayFit: _displayFit,
               customScale: _customScale,
               mouseSensitivity: _mouseSensitivity,
+              onCanvasTap: () {
+                // Auto-open soft keyboard when tapping canvas so user can type into remote input boxes
+                if (!_hiddenInputFocusNode.hasFocus) {
+                  _hiddenInputFocusNode.requestFocus();
+                  setState(() => _showAccessoryBar = true);
+                }
+              },
               onError: (err) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -1168,7 +1279,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
                           _MiniIconBtn(
                             icon: LucideIcons.clipboardPaste,
                             tooltip: 'Paste',
-                            onTap: _pasteClipboard,
+                            onTap: _showClipboardInspector,
                           ),
                           _MiniIconBtn(
                             icon: LucideIcons.settings2,
@@ -1204,7 +1315,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
               onSendSpecial: (spec) => _sendSpecialKey(spec),
               onSendCtrl: (ch) => _sendCtrlCombo(ch),
               onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
-              onPaste: _pasteClipboard,
+              onPaste: _showClipboardInspector,
               onToggleKeyboard: _toggleSoftKeyboard,
             ),
           ),

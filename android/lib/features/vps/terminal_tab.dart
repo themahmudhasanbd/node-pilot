@@ -54,7 +54,6 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   bool _altActive = false;
   bool _shiftActive = false;
   double _fontSize = 13.0;
-  double _baseFontSize = 13.0;
 
   TerminalTabItem? get _activeTab =>
       _tabs.isNotEmpty && _activeTabIndex < _tabs.length ? _tabs[_activeTabIndex] : null;
@@ -161,12 +160,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             port: widget.profile.port,
           );
 
-      // Auto-attach tmux persistent session or new window safely
+      // Auto-attach isolated tmux persistent session per tab so tabs NEVER collide or close each other!
       Future.delayed(const Duration(milliseconds: 350), () {
         if (!mounted || tab.session == null) return;
-        final tmuxCmd = _tabs.length == 1
-            ? 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s remotevps; fi\n'
-            : 'if command -v tmux >/dev/null 2>&1; then tmux new-window -t remotevps || bash; else bash; fi\n';
+        final cleanId = tab.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+        final tmuxCmd = 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s "rvps_${widget.profile.id}_$cleanId"; else exec bash; fi\n';
         tab.session?.write(utf8.encode(tmuxCmd));
       });
 
@@ -304,17 +302,126 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
-  Future<void> _pasteFromClipboard() async {
+  Future<void> _showClipboardInspector() async {
     final tab = _activeTab;
     if (tab == null || tab.session == null) return;
 
     final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (data?.text != null && data!.text!.isNotEmpty) {
-      tab.session?.write(utf8.encode(data.text!));
-      if (tab.focusNode.canRequestFocus) {
-        tab.focusNode.requestFocus();
-      }
-    }
+    final clipText = data?.text ?? '';
+
+    if (!mounted) return;
+
+    final controller = TextEditingController(text: clipText);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceOf(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          left: 18,
+          right: 18,
+          top: 14,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.borderOf(context),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(LucideIcons.clipboardCheck, size: 20, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Text(
+                  'Clipboard Content Preview',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimaryOf(context),
+                  ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '${clipText.length} chars • ${clipText.isEmpty ? 0 : clipText.split('\n').length} lines',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primary,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Inspect and edit your clipboard payload before sending to the root shell.',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondaryOf(context)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              maxLines: 5,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 12.5,
+                color: AppColors.textPrimaryOf(context),
+              ),
+              decoration: InputDecoration(
+                hintText: clipText.isEmpty ? 'Clipboard is currently empty' : null,
+                filled: true,
+                fillColor: AppColors.cardOf(context),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel'),
+                ),
+                const Spacer(),
+                FilledButton.icon(
+                  onPressed: () {
+                    final textToSend = controller.text;
+                    Navigator.pop(ctx);
+                    if (textToSend.isNotEmpty) {
+                      tab.session?.write(utf8.encode(textToSend));
+                      if (tab.focusNode.canRequestFocus) {
+                        tab.focusNode.requestFocus();
+                      }
+                    }
+                  },
+                  icon: const Icon(LucideIcons.send, size: 14),
+                  label: const Text('Send to Shell'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _copyAllTerminalOutput() async {
@@ -331,12 +438,20 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         );
         return;
       }
+      // Copy to Android device clipboard
       await Clipboard.setData(ClipboardData(text: text));
+
+      // Also sync to remote VPS tmux buffer / clipboard over SSH
+      try {
+        final b64 = base64Encode(utf8.encode(text));
+        tab.session?.write(utf8.encode('if command -v tmux >/dev/null 2>&1; then echo "$b64" | base64 -d | tmux load-buffer -; fi\n'));
+      } catch (_) {}
+
       if (mounted) {
         final lineCount = text.split('\n').length;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Copied $lineCount lines of terminal output to clipboard'),
+            content: Text('Copied $lineCount lines (Synced to Android & VPS clipboard)'),
             backgroundColor: const Color(0xFF10B981),
             duration: const Duration(seconds: 2),
           ),
@@ -862,122 +977,133 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                 ),
               ),
 
-              // Utility Row (Zoom, Clear, Paste, Reconnect)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.3), width: 1),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.circle, size: 6, color: Color(0xFF10B981)),
-                          const SizedBox(width: 4),
-                          Text(
-                            'TAB ${_activeTabIndex + 1}/${_tabs.length}',
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF10B981),
-                              letterSpacing: 0.5,
+              // Horizontally Scrollable Utility Row (Zoom, Search, Snippets, Copy, Clear, Paste Inspector, Reconnect)
+              Container(
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.circle, size: 6, color: Color(0xFF10B981)),
+                            const SizedBox(width: 4),
+                            Text(
+                              'TAB ${_activeTabIndex + 1}/${_tabs.length}',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF10B981),
+                                letterSpacing: 0.5,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                    const Spacer(),
-                    // Font zoom out
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.zoomOut, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Decrease font',
-                      onPressed: () {
-                        if (_fontSize > 9) {
-                          setState(() => _fontSize = (_fontSize - 1).clamp(9.0, 24.0));
-                        }
-                      },
-                    ),
-                    Text(
-                      '${_fontSize.toStringAsFixed(1)} pt',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: AppColors.textSecondaryOf(context),
-                        fontFamily: 'monospace',
+                      const SizedBox(width: 8),
+                      // Font zoom out
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.zoomOut, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Decrease font',
+                        onPressed: () {
+                          if (_fontSize > 9) {
+                            setState(() => _fontSize = (_fontSize - 1).clamp(9.0, 24.0));
+                          }
+                        },
                       ),
-                    ),
-                    // Font zoom in
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.zoomIn, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Increase font',
-                      onPressed: () {
-                        if (_fontSize < 24) {
-                          setState(() => _fontSize = (_fontSize + 1).clamp(9.0, 24.0));
-                        }
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                    // Search scrollback
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.search, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Search scrollback',
-                      onPressed: _showSearchDialog,
-                    ),
-                    // Sysadmin Snippets
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(LucideIcons.code, size: 15, color: AppColors.primary),
-                      tooltip: 'Sysadmin Snippets',
-                      onPressed: _showSnippetsSheet,
-                    ),
-                    // Copy All Terminal Output
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.copy, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Copy all scrollback',
-                      onPressed: _copyAllTerminalOutput,
-                    ),
-                    // Clear screen
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.trash2, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Clear terminal',
-                      onPressed: () => _sendCtrl('l'),
-                    ),
-                    // Paste
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.clipboardPaste, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Paste',
-                      onPressed: _pasteFromClipboard,
-                    ),
-                    // Reconnect active tab
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      icon: Icon(LucideIcons.refreshCw, size: 15, color: AppColors.textSecondaryOf(context)),
-                      tooltip: 'Reconnect active tab',
-                      onPressed: () {
-                        if (_activeTab != null) {
-                          _connectTab(_activeTab!);
-                        }
-                      },
-                    ),
-                  ],
+                      Text(
+                        '${_fontSize.toStringAsFixed(1)} pt',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: AppColors.textSecondaryOf(context),
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      // Font zoom in
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.zoomIn, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Increase font',
+                        onPressed: () {
+                          if (_fontSize < 24) {
+                            setState(() => _fontSize = (_fontSize + 1).clamp(9.0, 24.0));
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                      // Search scrollback
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.search, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Search scrollback',
+                        onPressed: _showSearchDialog,
+                      ),
+                      const SizedBox(width: 4),
+                      // Sysadmin Snippets
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(LucideIcons.code, size: 15, color: AppColors.primary),
+                        tooltip: 'Sysadmin Snippets',
+                        onPressed: _showSnippetsSheet,
+                      ),
+                      const SizedBox(width: 4),
+                      // Copy All Terminal Output
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.copy, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Copy all scrollback (Android & VPS)',
+                        onPressed: _copyAllTerminalOutput,
+                      ),
+                      const SizedBox(width: 4),
+                      // Clipboard Inspector & Paste
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.clipboardCheck, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Inspect & Paste Clipboard',
+                        onPressed: _showClipboardInspector,
+                      ),
+                      const SizedBox(width: 4),
+                      // Clear screen
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.trash2, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Clear terminal',
+                        onPressed: () => _sendCtrl('l'),
+                      ),
+                      const SizedBox(width: 4),
+                      // Reconnect active tab
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: Icon(LucideIcons.refreshCw, size: 15, color: AppColors.textSecondaryOf(context)),
+                        tooltip: 'Reconnect active tab',
+                        onPressed: () {
+                          if (_activeTab != null) {
+                            _connectTab(_activeTab!);
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -1009,7 +1135,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           onSendSpecial: (spec) => _sendSpecial(spec),
           onSendCtrl: (ch) => _sendCtrl(ch),
           onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
-          onPaste: _pasteFromClipboard,
+          onPaste: _showClipboardInspector,
           onToggleKeyboard: _toggleSoftKeyboard,
         ),
       ],
@@ -1116,69 +1242,59 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // Direct TerminalView with built-in onKeyEvent (No duplicate Focus wrapper, eliminating focus loops/hangs!)
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return GestureDetector(
-      onScaleStart: (_) => _baseFontSize = _fontSize,
-      onScaleUpdate: (details) {
-        if (details.scale != 1.0) {
-          final newSize = (_baseFontSize * details.scale).clamp(9.0, 24.0);
-          if ((newSize - _fontSize).abs() > 0.5) {
-            setState(() => _fontSize = newSize);
-          }
+    // Direct native scrollable TerminalView without any touch-hijacking ScaleGestureDetector!
+    return TerminalView(
+      tab.terminal,
+      controller: tab.controller,
+      autofocus: false,
+      focusNode: tab.focusNode,
+      onTapUp: (details, cell) {
+        if (tab.focusNode.canRequestFocus) {
+          tab.focusNode.requestFocus();
         }
       },
-      child: TerminalView(
-        tab.terminal,
-        controller: tab.controller,
-        autofocus: false,
-        focusNode: tab.focusNode,
-        onTapUp: (details, cell) {
-          if (tab.focusNode.canRequestFocus) {
-            tab.focusNode.requestFocus();
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+            tab.session?.write(utf8.encode('\r'));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.backspace) {
+            tab.session?.write(Uint8List.fromList([0x7f]));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.tab) {
+            tab.session?.write(utf8.encode('\t'));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.escape) {
+            tab.session?.write(utf8.encode('\x1b'));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+            tab.session?.write(utf8.encode('\x1b[A'));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+            tab.session?.write(utf8.encode('\x1b[B'));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+            tab.session?.write(utf8.encode('\x1b[D'));
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+            tab.session?.write(utf8.encode('\x1b[C'));
+            return KeyEventResult.handled;
           }
-        },
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent) {
-            if (event.logicalKey == LogicalKeyboardKey.enter ||
-                event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-              tab.session?.write(utf8.encode('\r'));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.backspace) {
-              tab.session?.write(Uint8List.fromList([0x7f]));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.tab) {
-              tab.session?.write(utf8.encode('\t'));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.escape) {
-              tab.session?.write(utf8.encode('\x1b'));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-              tab.session?.write(utf8.encode('\x1b[A'));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-              tab.session?.write(utf8.encode('\x1b[B'));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-              tab.session?.write(utf8.encode('\x1b[D'));
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-              tab.session?.write(utf8.encode('\x1b[C'));
-              return KeyEventResult.handled;
-            }
-          }
-          return KeyEventResult.ignored;
-        },
-        deleteDetection: true,
-        backgroundOpacity: 1,
-        theme: isDark ? _remoteVpsTerminalDarkTheme : _remoteVpsTerminalLightTheme,
-        textStyle: TerminalStyle(
-          fontSize: _fontSize,
-          fontFamily: 'monospace',
-          height: 1.35,
-        ),
-        padding: const EdgeInsets.all(10),
-        hardwareKeyboardOnly: false,
-        keyboardType: TextInputType.text,
+        }
+        return KeyEventResult.ignored;
+      },
+      deleteDetection: true,
+      backgroundOpacity: 1,
+      theme: isDark ? _remoteVpsTerminalDarkTheme : _remoteVpsTerminalLightTheme,
+      textStyle: TerminalStyle(
+        fontSize: _fontSize,
+        fontFamily: 'JetBrainsMono',
+        height: 1.35,
       ),
+      padding: const EdgeInsets.all(10),
+      hardwareKeyboardOnly: false,
+      keyboardType: TextInputType.text,
     );
   }
 }

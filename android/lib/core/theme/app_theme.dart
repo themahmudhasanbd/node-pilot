@@ -1,25 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Professional developer/sysadmin grade design palette (inspired by Termius, Linear & Raycast).
-/// Clean, restrained, high-contrast, zero-gimmick.
+/// Ultra-refined sysadmin & developer grade design system (inspired by Linear & Raycast).
+/// Clean, mature, deep depth with ambient shadows, zero-harsh-borders, stylish typography.
 class AppColors {
-  // ── Dark Palette (Pro Obsidian & Slate) ──
-  static const bgDark = Color(0xFF090D16);
-  static const surfaceDark = Color(0xFF111827);
-  static const cardDark = Color(0xFF151C2C);
-  static const cardElevatedDark = Color(0xFF1E293B);
-  static const borderDark = Color(0xFF222F46);
-  static const textPrimaryDark = Color(0xFFF9FAFB);
+  // ── Dark Palette (Obsidian Depth & Ambient Elevation) ──
+  static const bgDark = Color(0xFF07090E);
+  static const surfaceDark = Color(0xFF0E131E);
+  static const cardDark = Color(0xFF131A29);
+  static const cardElevatedDark = Color(0xFF1B2438);
+  // Ultra-subtle border (6% opacity) that never creates harsh grey lines
+  static const borderDark = Color(0x0FFFFFFF);
+  static const textPrimaryDark = Color(0xFFF8FAFC);
   static const textSecondaryDark = Color(0xFF94A3B8);
   static const textMutedDark = Color(0xFF64748B);
 
-  // ── Light Palette (Studio Paper & Crisp Slate) ──
+  // ── Light Palette (Studio Paper & Soft Shadows) ──
   static const bgLight = Color(0xFFF8FAFC);
   static const surfaceLight = Color(0xFFFFFFFF);
   static const cardLight = Color(0xFFFFFFFF);
   static const cardElevatedLight = Color(0xFFF1F5F9);
-  static const borderLight = Color(0xFFE2E8F0);
+  static const borderLight = Color(0x0D000000);
   static const textPrimaryLight = Color(0xFF0F172A);
   static const textSecondaryLight = Color(0xFF475569);
   static const textMutedLight = Color(0xFF94A3B8);
@@ -28,21 +29,21 @@ class AppColors {
   static const bg = bgDark;
   static const surface = surfaceDark;
   static const card = cardDark;
-  static const cardGlass = Color(0xE6151C2C);
+  static const cardGlass = Color(0xE6131A29);
   static const border = borderDark;
   static const borderHighlight = Color(0xFF3B82F6);
   static const textPrimary = textPrimaryDark;
   static const textSecondary = textSecondaryDark;
   static const textMuted = textMutedDark;
 
-  // ── Accents (Balanced, professional electric tones) ──
-  static const primary = Color(0xFF3B82F6); // Professional Royal Blue
+  // ── Mature Semantic Colors (Strictly functional, no random rainbows) ──
+  static const primary = Color(0xFF3B82F6); // Electric Blue
   static const primaryGlow = Color(0x263B82F6);
-  static const accent = Color(0xFF0EA5E9); // Crisp Sky Cyan
+  static const accent = Color(0xFF0EA5E9); // Sky Cyan
   static const accentGlow = Color(0x260EA5E9);
-  static const success = Color(0xFF10B981); // Emerald
-  static const danger = Color(0xFFEF4444); // Crimson
-  static const warning = Color(0xFFF59E0B); // Amber
+  static const success = Color(0xFF10B981); // Emerald Active
+  static const danger = Color(0xFFEF4444); // Crimson Error
+  static const warning = Color(0xFFF59E0B); // Amber Alert
 
   // ── Contextual Theme Helpers ──
   static Color bgOf(BuildContext context) =>
@@ -68,13 +69,37 @@ class AppColors {
 
   static Color textMutedOf(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark ? textMutedDark : textMutedLight;
+
+  /// High-end layered depth shadow (replaces harsh line borders with optical depth)
+  static List<BoxShadow> shadowOf(BuildContext context, {double elevation = 1.0}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      return [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: (0.35 * elevation).clamp(0.0, 0.9)),
+          blurRadius: 14 * elevation,
+          offset: Offset(0, 4 * elevation),
+          spreadRadius: 0,
+        ),
+      ];
+    } else {
+      return [
+        BoxShadow(
+          color: const Color(0xFF0F172A).withValues(alpha: (0.07 * elevation).clamp(0.0, 0.4)),
+          blurRadius: 12 * elevation,
+          offset: Offset(0, 3 * elevation),
+          spreadRadius: 0,
+        ),
+      ];
+    }
+  }
 }
 
 class AppTheme {
-  /// Dark Theme (Pro Developer Slate & Pitch Black)
+  /// Dark Theme (Pro Developer Obsidian & Slate)
   static ThemeData get dark {
     final base = ThemeData.dark(useMaterial3: true);
-    final textTheme = GoogleFonts.interTextTheme(base.textTheme).apply(
+    final textTheme = GoogleFonts.plusJakartaSansTextTheme(base.textTheme).apply(
       bodyColor: AppColors.textPrimaryDark,
       displayColor: AppColors.textPrimaryDark,
     );
@@ -101,6 +126,7 @@ class AppTheme {
           fontSize: 18,
           letterSpacing: -0.3,
           color: AppColors.textPrimaryDark,
+          fontFamily: 'PlusJakartaSans',
         ),
         iconTheme: const IconThemeData(color: AppColors.textPrimaryDark),
       ),
@@ -108,8 +134,8 @@ class AppTheme {
         color: AppColors.cardDark,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: AppColors.borderDark, width: 1),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide.none, // Ban harsh visible line borders
         ),
         margin: EdgeInsets.zero,
       ),
@@ -119,11 +145,11 @@ class AppTheme {
         hintStyle: const TextStyle(color: AppColors.textMutedDark, fontSize: 13),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.borderDark),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.borderDark),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -145,19 +171,19 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: AppColors.textPrimaryDark,
           minimumSize: const Size(64, 46),
-          side: const BorderSide(color: AppColors.borderDark),
+          side: const BorderSide(color: Color(0x1AFFFFFF), width: 1),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
         ),
       ),
-      dividerColor: AppColors.borderDark,
+      dividerColor: const Color(0x0FFFFFFF),
     );
   }
 
   /// Light Theme (Clean Studio Paper & Slate)
   static ThemeData get light {
     final base = ThemeData.light(useMaterial3: true);
-    final textTheme = GoogleFonts.interTextTheme(base.textTheme).apply(
+    final textTheme = GoogleFonts.plusJakartaSansTextTheme(base.textTheme).apply(
       bodyColor: AppColors.textPrimaryLight,
       displayColor: AppColors.textPrimaryLight,
     );
@@ -184,6 +210,7 @@ class AppTheme {
           fontSize: 18,
           letterSpacing: -0.3,
           color: AppColors.textPrimaryLight,
+          fontFamily: 'PlusJakartaSans',
         ),
         iconTheme: const IconThemeData(color: AppColors.textPrimaryLight),
       ),
@@ -191,8 +218,8 @@ class AppTheme {
         color: AppColors.cardLight,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: AppColors.borderLight, width: 1),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide.none, // Ban harsh visible line borders
         ),
         margin: EdgeInsets.zero,
       ),
@@ -202,11 +229,11 @@ class AppTheme {
         hintStyle: const TextStyle(color: AppColors.textMutedLight, fontSize: 13),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.borderLight),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.borderLight),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -228,12 +255,12 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: AppColors.textPrimaryLight,
           minimumSize: const Size(64, 46),
-          side: const BorderSide(color: AppColors.borderLight),
+          side: const BorderSide(color: Color(0x14000000), width: 1),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
         ),
       ),
-      dividerColor: AppColors.borderLight,
+      dividerColor: const Color(0x0D000000),
     );
   }
 }

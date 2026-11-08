@@ -19,7 +19,7 @@ Future<void> main() async {
   Hive.registerAdapter(ServerProfileAdapter());
   Hive.registerAdapter(AuthTypeAdapter());
   await Hive.openBox<ServerProfile>('servers');
-  GoogleFonts.config.allowRuntimeFetching = false;
+  GoogleFonts.config.allowRuntimeFetching = true;
   await NotificationService.instance.init();
   runApp(const ProviderScope(child: RemoteVpsApp()));
 }

@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
@@ -340,15 +342,32 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
     if (files.isEmpty) return;
     final file = files.first;
     final remotePath = _cwd == '/' ? '/${file.name}' : '$_cwd/${file.name}';
+    final transferId = remotePath.hashCode;
+    final notif = ref.read(notificationServiceProvider);
 
     setState(() {
       _busy = true;
       _busyLabel = 'Uploading ${file.name}...';
     });
+
+    // Ongoing Foreground Notification for background resilience
+    await notif.showTransferNotification(
+      id: transferId,
+      title: '📤 Uploading ${file.name}',
+      message: 'Uploading to ${widget.profile.name}:$_cwd (Background Safe)',
+    );
+
     try {
       final byteStream = file.readAsByteStream();
       await ref.read(sftpServiceProvider).writeFile(widget.profile, remotePath, byteStream);
       await _load();
+
+      await notif.showTransferCompleteNotification(
+        id: transferId,
+        title: '✅ Upload Complete • ${file.name}',
+        message: 'Saved to ${widget.profile.name}:$_cwd',
+      );
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -358,6 +377,7 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
         );
       }
     } catch (err) {
+      await notif.cancelNotification(transferId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -377,26 +397,59 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
   }
 
   Future<void> _downloadFile(RemoteEntry e) async {
+    final transferId = e.fullPath.hashCode;
+    final notif = ref.read(notificationServiceProvider);
+
     setState(() {
       _busy = true;
       _busyLabel = 'Downloading ${e.name}…';
     });
+
+    // Ongoing Foreground Notification for background download resilience
+    await notif.showTransferNotification(
+      id: transferId,
+      title: '📥 Downloading ${e.name}',
+      message: 'Saving from ${widget.profile.name} to Android Downloads…',
+    );
+
     try {
       final bytes = await ref.read(sftpServiceProvider).readFile(widget.profile, e.fullPath);
+
+      // Save directly to the phone's public Download directory so user can open from Files app
+      Directory? targetDir;
+      try {
+        final extDir = Directory('/storage/emulated/0/Download');
+        if (await extDir.exists()) {
+          targetDir = extDir;
+        }
+      } catch (_) {}
+
+      targetDir ??= await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+
+      final localFile = File('${targetDir.path}/${e.name}');
+      await localFile.writeAsBytes(bytes);
+
+      await notif.showTransferCompleteNotification(
+        id: transferId,
+        title: '✅ Download Complete • ${e.name}',
+        message: 'Saved to ${targetDir.path} (${_formatSize(bytes.length)})',
+      );
+
       if (mounted) {
         setState(() {
           _busy = false;
           _busyLabel = null;
         });
-        Clipboard.setData(ClipboardData(text: utf8.decode(bytes, allowMalformed: true)));
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Downloaded ${e.name} (${_formatSize(bytes.length)}) • Copied to clipboard!'),
+            content: Text('Saved to Downloads (${_formatSize(bytes.length)}): ${localFile.path}'),
             backgroundColor: AppColors.success,
+            duration: const Duration(seconds: 4),
           ),
         );
       }
     } catch (err) {
+      await notif.cancelNotification(transferId);
       if (mounted) {
         setState(() {
           _busy = false;
@@ -419,8 +472,8 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
       builder: (ctx) => Container(
         decoration: BoxDecoration(
           color: AppColors.surfaceOf(context),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          border: Border.all(color: AppColors.borderOf(context), width: 1),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          boxShadow: AppColors.shadowOf(context, elevation: 2.0),
         ),
         child: SafeArea(
           child: Column(
@@ -648,8 +701,8 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
                   color: surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: border),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: AppColors.shadowOf(context, elevation: 1.5),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -768,7 +821,6 @@ class _FileRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cardColor = AppColors.cardOf(context);
-    final borderColor = AppColors.borderOf(context);
 
     final Color iconBg = entry.isDir
         ? AppColors.primary.withValues(alpha: 0.12)
@@ -778,8 +830,8 @@ class _FileRow extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: cardColor,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: borderColor, width: 0.8),
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: AppColors.shadowOf(context, elevation: 0.8),
       ),
       child: ListTile(
         onTap: onTap,
@@ -907,8 +959,8 @@ class _FileEditorSheetState extends ConsumerState<_FileEditorSheet> {
       height: MediaQuery.of(context).size.height * 0.9,
       decoration: BoxDecoration(
         color: surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        border: Border.all(color: border, width: 1),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        boxShadow: AppColors.shadowOf(context, elevation: 2.0),
       ),
       child: SafeArea(
         child: Column(

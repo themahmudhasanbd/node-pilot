@@ -47,6 +47,7 @@ class VncViewerCanvas extends StatefulWidget {
     this.onScaleChanged,
     this.onError,
     this.connectingWidget,
+    this.onCanvasTap,
   });
 
   final String hostName;
@@ -61,6 +62,7 @@ class VncViewerCanvas extends StatefulWidget {
   final ValueChanged<double>? onScaleChanged;
   final void Function(Object error)? onError;
   final Widget? connectingWidget;
+  final VoidCallback? onCanvasTap;
 
   @override
   State<VncViewerCanvas> createState() => VncViewerCanvasState();
@@ -81,15 +83,13 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   // Trackpad cursor position on remote screen
   double _cursorX = 512;
   double _cursorY = 384;
-  bool _isDragging = false;
-  int _pointerDownCount = 0;
-  Offset _lastTwoFingerOffset = Offset.zero;
 
   // Performance & Non-blocking decode locks
   bool _isDecoding = false;
   bool _needsDecode = false;
   DateTime _lastFrameRequest = DateTime.now();
 
+  // ignore: unused_field
   late VncInteractionMode _currentMode;
   late VncDisplayFit _currentFit;
   late double _currentScale;
@@ -461,116 +461,95 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         final targetSize = Size(targetW, targetH);
         final scaleRatio = _remoteWidth / targetSize.width;
 
-        Widget canvasWidget = RawImage(
+        // Clean native canvas widget without any artificial duplicate software pointer!
+        final Widget canvasWidget = RawImage(
           image: _currentImage,
           fit: fit,
           width: targetSize.width,
           height: targetSize.height,
         );
 
-        // Virtual Mouse Cursor Overlay for Trackpad Mode
-        if (_currentMode == VncInteractionMode.trackpad) {
-          final cursorLocalX = (_cursorX / _remoteWidth) * targetSize.width;
-          final cursorLocalY = (_cursorY / _remoteHeight) * targetSize.height;
-
-          canvasWidget = Stack(
-            clipBehavior: Clip.none,
-            children: [
-              canvasWidget,
-              Positioned(
-                left: cursorLocalX,
-                top: cursorLocalY,
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    size: const Size(18, 18),
-                    painter: _MouseCursorPainter(isDragging: _isDragging),
-                  ),
-                ),
-              ),
-            ],
-          );
-        }
-
-        // Wrap with Gesture Listeners
+        // Wrap with Gesture Listeners (1-finger click/double-click, 2-finger right-click, 2-finger pinch zoom)
         final interactiveCanvas = _buildGestureSurface(canvasWidget, targetSize, scaleRatio);
 
-        if (_currentFit == VncDisplayFit.oneToOne || _currentFit == VncDisplayFit.customScale) {
-          return InteractiveViewer(
-            panEnabled: _currentMode == VncInteractionMode.panZoom,
-            scaleEnabled: _currentMode == VncInteractionMode.panZoom,
-            minScale: 0.5,
-            maxScale: 4.0,
-            child: Center(child: interactiveCanvas),
-          );
-        }
-
-        return Center(child: interactiveCanvas);
+        // Always enable smooth two-finger pinch-to-zoom and panning across the remote desktop!
+        return InteractiveViewer(
+          minScale: 1.0,
+          maxScale: 6.0,
+          panEnabled: true,
+          scaleEnabled: true,
+          boundaryMargin: const EdgeInsets.all(40),
+          child: Center(child: interactiveCanvas),
+        );
       },
     );
   }
 
+  int _pointersDown = 0;
+  DateTime? _twoFingerDownTime;
+  Offset? _twoFingerDownPos;
+  bool _twoFingerMoved = false;
+
   Widget _buildGestureSurface(Widget child, Size targetSize, double scaleRatio) {
     return Listener(
       onPointerDown: (event) {
-        _pointerDownCount++;
-        if (_pointerDownCount == 2) {
-          _lastTwoFingerOffset = event.position;
+        _pointersDown++;
+        if (_pointersDown == 2) {
+          _twoFingerDownTime = DateTime.now();
+          _twoFingerDownPos = event.position;
+          _twoFingerMoved = false;
         }
       },
       onPointerMove: (event) {
-        if (_pointerDownCount == 2) {
-          final dy = event.position.dy - _lastTwoFingerOffset.dy;
-          if (dy.abs() > 12) {
-            sendScroll(up: dy > 0);
-            _lastTwoFingerOffset = event.position;
+        if (_pointersDown == 2 && _twoFingerDownPos != null) {
+          if ((event.position - _twoFingerDownPos!).distance > 15) {
+            _twoFingerMoved = true;
           }
         }
       },
       onPointerUp: (event) {
-        _pointerDownCount = (_pointerDownCount - 1).clamp(0, 10);
+        if (_pointersDown == 2 && !_twoFingerMoved && _twoFingerDownTime != null) {
+          final elapsed = DateTime.now().difference(_twoFingerDownTime!).inMilliseconds;
+          if (elapsed < 350) {
+            // Two-finger tap -> Mouse Right Click!
+            HapticFeedback.selectionClick();
+            sendClick(rightClick: true);
+          }
+        }
+        _pointersDown = (_pointersDown - 1).clamp(0, 10);
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: (details) {
-          if (_currentMode == VncInteractionMode.touch) {
-            final remotePos = _toRemoteCoords(details.localPosition, targetSize);
-            _cursorX = remotePos.dx;
-            _cursorY = remotePos.dy;
-            sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: true);
-          }
+          final remotePos = _toRemoteCoords(details.localPosition, targetSize);
+          _cursorX = remotePos.dx;
+          _cursorY = remotePos.dy;
+          sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: true);
         },
         onTapUp: (details) {
-          if (_currentMode == VncInteractionMode.touch) {
-            final remotePos = _toRemoteCoords(details.localPosition, targetSize);
-            _cursorX = remotePos.dx;
-            _cursorY = remotePos.dy;
-            sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
-          } else if (_currentMode == VncInteractionMode.trackpad) {
-            sendClick();
-          }
+          final remotePos = _toRemoteCoords(details.localPosition, targetSize);
+          _cursorX = remotePos.dx;
+          _cursorY = remotePos.dy;
+          sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
+          widget.onCanvasTap?.call();
         },
         onDoubleTap: () {
+          // Double-finger / Double-tap -> Mouse Double Click!
+          HapticFeedback.lightImpact();
           sendClick(doubleClick: true);
+          widget.onCanvasTap?.call();
         },
         onLongPress: () {
+          // Long press -> Secondary / Right Click
           HapticFeedback.mediumImpact();
-          if (_currentMode == VncInteractionMode.trackpad) {
-            setState(() => _isDragging = !_isDragging);
-            sendPointer(
-              x: _cursorX.toInt(),
-              y: _cursorY.toInt(),
-              button1Down: _isDragging,
-            );
-          } else {
-            sendClick(rightClick: true);
-          }
+          sendClick(rightClick: true);
         },
         onSecondaryTap: () {
           HapticFeedback.selectionClick();
           sendClick(rightClick: true);
         },
         onPanStart: (details) {
-          if (_currentMode == VncInteractionMode.touch) {
+          if (_pointersDown <= 1) {
             final remotePos = _toRemoteCoords(details.localPosition, targetSize);
             _cursorX = remotePos.dx;
             _cursorY = remotePos.dy;
@@ -578,81 +557,17 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           }
         },
         onPanUpdate: (details) {
-          if (_pointerDownCount >= 2) return; // Handled by 2-finger scroll in Listener
-
-          if (_currentMode == VncInteractionMode.touch) {
-            final remotePos = _toRemoteCoords(details.localPosition, targetSize);
-            _cursorX = remotePos.dx;
-            _cursorY = remotePos.dy;
-            sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: true);
-            setState(() {});
-          } else if (_currentMode == VncInteractionMode.trackpad) {
-            final dx = details.delta.dx * scaleRatio * widget.mouseSensitivity;
-            final dy = details.delta.dy * scaleRatio * widget.mouseSensitivity;
-            setState(() {
-              _cursorX = (_cursorX + dx).clamp(0.0, _remoteWidth - 1.0);
-              _cursorY = (_cursorY + dy).clamp(0.0, _remoteHeight - 1.0);
-            });
-            sendPointer(
-              x: _cursorX.toInt(),
-              y: _cursorY.toInt(),
-              button1Down: _isDragging,
-            );
-          }
+          if (_pointersDown > 1) return; // 2 fingers handled by InteractiveViewer zoom/pan
+          final remotePos = _toRemoteCoords(details.localPosition, targetSize);
+          _cursorX = remotePos.dx;
+          _cursorY = remotePos.dy;
+          sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: true);
         },
         onPanEnd: (details) {
-          if (_currentMode == VncInteractionMode.touch) {
-            sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
-          }
+          sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
         },
         child: child,
       ),
     );
   }
-}
-
-/// Custom painter that draws a crisp, high-visibility mouse cursor with drop shadow
-class _MouseCursorPainter extends CustomPainter {
-  _MouseCursorPainter({required this.isDragging});
-  final bool isDragging;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final shadowPaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.6)
-      ..style = PaintingStyle.fill;
-
-    final bodyPaint = Paint()
-      ..color = isDragging ? const Color(0xFF10B981) : Colors.white
-      ..style = PaintingStyle.fill;
-
-    final borderPaint = Paint()
-      ..color = Colors.black
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4;
-
-    final path = Path()
-      ..moveTo(0, 0)
-      ..lineTo(0, 15)
-      ..lineTo(4, 11)
-      ..lineTo(7.5, 17)
-      ..lineTo(9.5, 16)
-      ..lineTo(6, 10)
-      ..lineTo(11, 10)
-      ..close();
-
-    // Draw shadow
-    canvas.save();
-    canvas.translate(1.5, 1.5);
-    canvas.drawPath(path, shadowPaint);
-    canvas.restore();
-
-    // Draw body & border
-    canvas.drawPath(path, bodyPaint);
-    canvas.drawPath(path, borderPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _MouseCursorPainter oldDelegate) =>
-      oldDelegate.isDragging != isDragging;
 }

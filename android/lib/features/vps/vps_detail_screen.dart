@@ -195,16 +195,16 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   Widget _buildTabView() {
     return Column(
       children: [
-        // Grounded, high-contrast segmented control
+        // Grounded, ultra-clean segmented control with ambient shadow depth
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Container(
-            height: 42,
-            padding: const EdgeInsets.all(3),
+            height: 46,
+            padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
               color: AppColors.surfaceOf(context),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.borderOf(context), width: 1),
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: AppColors.shadowOf(context, elevation: 1.2),
             ),
             child: TabBar(
               controller: _tabController,
@@ -212,12 +212,27 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
               indicatorSize: TabBarIndicatorSize.tab,
               indicator: BoxDecoration(
                 color: Theme.of(context).colorScheme.primary,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.35),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
               ),
               labelColor: Colors.white,
               unselectedLabelColor: AppColors.textSecondaryOf(context),
-              labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-              unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+              labelStyle: const TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+                fontFamily: 'PlusJakartaSans',
+              ),
+              unselectedLabelStyle: const TextStyle(
+                fontWeight: FontWeight.w500,
+                fontSize: 12.5,
+                fontFamily: 'PlusJakartaSans',
+              ),
               tabs: const [
                 Tab(icon: Icon(LucideIcons.gauge, size: 15), text: 'Stats'),
                 Tab(icon: Icon(LucideIcons.terminal, size: 15), text: 'Terminal'),
@@ -379,8 +394,8 @@ class _ServerStatsTabState extends ConsumerState<_ServerStatsTab> {
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
                       color: AppColors.cardOf(context),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.borderOf(context), width: 1),
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: AppColors.shadowOf(context, elevation: 1.0),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -432,12 +447,8 @@ class _ServerStatsTabState extends ConsumerState<_ServerStatsTab> {
         color: fullySetup
             ? const Color(0xFF10B981).withValues(alpha: 0.1)
             : AppColors.primary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: fullySetup
-              ? const Color(0xFF10B981).withValues(alpha: 0.3)
-              : AppColors.primary.withValues(alpha: 0.25),
-        ),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: AppColors.shadowOf(context, elevation: 0.8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -500,8 +511,8 @@ class _GaugeCard extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.cardOf(context),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.borderOf(context), width: 1),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: AppColors.shadowOf(context, elevation: 1.0),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
