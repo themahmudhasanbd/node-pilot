@@ -1,7 +1,7 @@
 name: remotevps
 description: "RemoteVPS — Manage your VPS servers from your pocket via SSH."
 publish_to: 'none'
-version: 0.2.2+13
+version: 0.2.3+14
 
 environment:
   sdk: ^3.13.4
