@@ -125,10 +125,17 @@ class SshConnectionManager {
     return session;
   }
 
+  /// Invalidate and close cached connection so the next acquire establishes a fresh socket
+  void invalidate(String profileId) {
+    final conn = _clients.remove(profileId);
+    try {
+      conn?.client.close();
+    } catch (_) {}
+  }
+
   /// Explicit disconnect (only called on user logout / remove server / app dispose)
   void disconnect(String profileId) {
-    final conn = _clients.remove(profileId);
-    conn?.client.close();
+    invalidate(profileId);
   }
 
   void disconnectAll() {

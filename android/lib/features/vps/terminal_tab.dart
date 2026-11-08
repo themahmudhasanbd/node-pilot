@@ -32,6 +32,9 @@ class TerminalTabItem {
   StreamSubscription<Uint8List>? outSub;
   StreamSubscription<Uint8List>? errSub;
   bool booting = true;
+  bool isReconnecting = false;
+  int reconnectAttempts = 0;
+  Timer? reconnectTimer;
   String? error;
 }
 
@@ -115,9 +118,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   }
 
   Future<void> _connectTab(TerminalTabItem tab) async {
+    tab.reconnectTimer?.cancel();
     setState(() {
       tab.booting = true;
       tab.error = null;
+      tab.isReconnecting = false;
+      tab.reconnectAttempts = 0;
     });
 
     try {
@@ -137,24 +143,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       }
 
       tab.session = session;
-      tab.outSub = session.stdout.listen((data) {
-        if (!mounted) return;
-        try {
-          tab.terminal.write(utf8.decode(data, allowMalformed: true));
-        } catch (_) {}
-      });
-      tab.errSub = session.stderr.listen((data) {
-        if (!mounted) return;
-        try {
-          tab.terminal.write(utf8.decode(data, allowMalformed: true));
-        } catch (_) {}
-      });
-
-      session.done.then((_) {
-        if (!mounted) return;
-        tab.terminal.write('\r\n\x1b[90m[Session closed - tap Reconnect to start a new one]\x1b[0m\r\n');
-        setState(() {});
-      });
+      _setupSessionListeners(tab, session);
 
       // Update ongoing foreground notification
       ref.read(notificationServiceProvider).showTerminalActiveNotification(
@@ -189,10 +178,144 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
+  void _setupSessionListeners(TerminalTabItem tab, SSHSession session) {
+    tab.outSub?.cancel();
+    tab.errSub?.cancel();
+
+    tab.outSub = session.stdout.listen(
+      (data) {
+        if (!mounted) return;
+        try {
+          tab.terminal.write(utf8.decode(data, allowMalformed: true));
+        } catch (_) {}
+      },
+      onError: (err) {
+        _handleSessionDisconnect(tab, reason: err.toString());
+      },
+      onDone: () {
+        _handleSessionDisconnect(tab, reason: 'Stream closed');
+      },
+    );
+
+    tab.errSub = session.stderr.listen(
+      (data) {
+        if (!mounted) return;
+        try {
+          tab.terminal.write(utf8.decode(data, allowMalformed: true));
+        } catch (_) {}
+      },
+      onError: (err) {
+        _handleSessionDisconnect(tab, reason: err.toString());
+      },
+    );
+
+    session.done.then((_) {
+      _handleSessionDisconnect(tab, reason: 'Session closed');
+    });
+  }
+
+  void _handleSessionDisconnect(TerminalTabItem tab, {String? reason}) {
+    if (!mounted || tab.booting || tab.isReconnecting) return;
+
+    tab.session = null;
+    tab.outSub?.cancel();
+    tab.errSub?.cancel();
+
+    setState(() {
+      tab.isReconnecting = true;
+    });
+
+    tab.terminal.write('\r\n\x1b[33m⚡ Network connection interrupted. Auto-reconnecting…\x1b[0m\r\n');
+
+    _scheduleAutoReconnect(tab);
+  }
+
+  void _scheduleAutoReconnect(TerminalTabItem tab) {
+    tab.reconnectTimer?.cancel();
+
+    // Exponential backoff with jitter: 1.5s, 3s, 5s, 8s, 10s
+    const delays = [1500, 3000, 5000, 8000, 10000];
+    final delayMs = tab.reconnectAttempts < delays.length
+        ? delays[tab.reconnectAttempts]
+        : 10000;
+
+    tab.reconnectTimer = Timer(Duration(milliseconds: delayMs), () async {
+      if (!mounted || !tab.isReconnecting) return;
+      tab.reconnectAttempts++;
+      setState(() {});
+
+      try {
+        ref.read(connectionManagerProvider).invalidate(widget.profile.id);
+        tab.terminal.write('\x1b[90m[Attempting auto-reconnect #${tab.reconnectAttempts}…]\x1b[0m\r\n');
+
+        await _reconnectSession(tab);
+      } catch (_) {
+        if (!mounted) return;
+        if (tab.reconnectAttempts < 15) {
+          _scheduleAutoReconnect(tab);
+        } else {
+          setState(() {
+            tab.isReconnecting = false;
+            tab.error = 'Connection lost. Tap Reconnect to restart.';
+          });
+        }
+      }
+    });
+  }
+
+  Future<void> _reconnectSession(TerminalTabItem tab) async {
+    tab.terminal.onResize = (w, h, pw, ph) {
+      tab.session?.resizeTerminal(w, h, pw, ph);
+    };
+
+    final session = await ref.read(connectionManagerProvider).openShell(
+          widget.profile,
+          cols: 80,
+          rows: 24,
+        );
+
+    if (!mounted) {
+      session.close();
+      return;
+    }
+
+    tab.session = session;
+    tab.isReconnecting = false;
+    tab.reconnectAttempts = 0;
+    tab.error = null;
+
+    _setupSessionListeners(tab, session);
+
+    // Re-attach to isolated persistent tmux session
+    final cleanId = tab.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    final tmuxCmd = 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s "rvps_${widget.profile.id}_$cleanId" \\; set -g mouse on \\; set -g history-limit 50000; else exec bash; fi\n';
+    session.write(utf8.encode(tmuxCmd));
+
+    tab.terminal.write('\r\n\x1b[32m✔ Connection restored & re-attached to persistent session.\x1b[0m\r\n');
+
+    setState(() {});
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && tab.focusNode.canRequestFocus) {
+        tab.focusNode.requestFocus();
+      }
+    });
+  }
+
+  void _cancelAutoReconnect(TerminalTabItem tab) {
+    tab.reconnectTimer?.cancel();
+    setState(() {
+      tab.isReconnecting = false;
+      tab.reconnectAttempts = 0;
+      tab.error = 'Disconnected. Tap Reconnect to resume.';
+    });
+  }
+
   void _closeTab(int index) {
     if (index < 0 || index >= _tabs.length) return;
     final tab = _tabs[index];
 
+    tab.reconnectTimer?.cancel();
     tab.outSub?.cancel();
     tab.errSub?.cancel();
     tab.session?.close();
@@ -957,6 +1080,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   void dispose() {
     ref.read(notificationServiceProvider).cancelTerminalNotification(widget.profile.id.hashCode);
     for (final tab in _tabs) {
+      tab.reconnectTimer?.cancel();
       tab.outSub?.cancel();
       tab.errSub?.cancel();
       tab.session?.close();
@@ -1166,6 +1290,51 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           ),
         ),
 
+        // ── Auto-Reconnection Status Banner (Appears during network hiccup / drops) ──
+        if (_activeTab != null && _activeTab!.isReconnecting)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            color: const Color(0xFFD97706).withValues(alpha: 0.16),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFF59E0B)),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Network interrupted • Reconnecting (Attempt ${_activeTab!.reconnectAttempts})…',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFF59E0B),
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    _activeTab!.reconnectAttempts = 0;
+                    _scheduleAutoReconnect(_activeTab!);
+                  },
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text('Retry Now', style: TextStyle(fontSize: 12)),
+                ),
+                IconButton(
+                  icon: const Icon(LucideIcons.x, size: 14, color: AppColors.textSecondary),
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Cancel',
+                  onPressed: () => _cancelAutoReconnect(_activeTab!),
+                ),
+              ],
+            ),
+          ),
+
         // ── 2. Terminal Views (IndexedStack keeps all background sessions alive) ──
         Expanded(
           child: Container(
@@ -1224,7 +1393,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             Icon(
               Icons.circle,
               size: 6,
-              color: tab.session != null ? const Color(0xFF10B981) : Colors.amber,
+              color: tab.isReconnecting
+                  ? Colors.amber
+                  : tab.session != null
+                      ? const Color(0xFF10B981)
+                      : Colors.red,
             ),
             const SizedBox(width: 6),
             Text(
@@ -1269,7 +1442,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       );
     }
 
-    if (tab.error != null) {
+    if (tab.error != null && !tab.isReconnecting) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
