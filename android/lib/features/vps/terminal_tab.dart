@@ -15,19 +15,22 @@ import '../common/accessory_keyboard_bar.dart';
 class TerminalTabItem {
   TerminalTabItem({
     required this.id,
+    required this.slot,
     required this.title,
     required this.terminal,
     required this.controller,
-    required this.focusNode,
-    required this.scrollController,
-  });
+    FocusNode? focusNode,
+    ScrollController? scrollController,
+  })  : focusNode = focusNode ?? FocusNode(),
+        scrollController = scrollController ?? ScrollController();
 
   final String id;
+  final int slot;
   String title;
   final Terminal terminal;
   final TerminalController controller;
-  final FocusNode focusNode;
-  final ScrollController scrollController;
+  FocusNode focusNode;
+  ScrollController scrollController;
   SSHSession? session;
   StreamSubscription<Uint8List>? outSub;
   StreamSubscription<Uint8List>? errSub;
@@ -36,6 +39,68 @@ class TerminalTabItem {
   int reconnectAttempts = 0;
   Timer? reconnectTimer;
   String? error;
+
+  void rebindUi() {
+    focusNode = FocusNode();
+    scrollController = ScrollController();
+  }
+
+  void detachUi() {
+    try {
+      focusNode.dispose();
+    } catch (_) {}
+    try {
+      scrollController.dispose();
+    } catch (_) {}
+  }
+
+  void disposeAll() {
+    reconnectTimer?.cancel();
+    outSub?.cancel();
+    errSub?.cancel();
+    try {
+      session?.close();
+    } catch (_) {}
+    try {
+      focusNode.dispose();
+    } catch (_) {}
+    try {
+      controller.dispose();
+    } catch (_) {}
+    try {
+      scrollController.dispose();
+    } catch (_) {}
+  }
+}
+
+/// Global Pool keeping terminal sessions, PTY streams and tabs alive
+/// across app navigation, screen exit, and multi-VPS switching.
+class TerminalSessionPool {
+  static final Map<String, ServerTerminalData> _pool = {};
+
+  static ServerTerminalData getOrCreate(String profileId) {
+    return _pool.putIfAbsent(profileId, () => ServerTerminalData());
+  }
+
+  static bool hasActiveSessions(String profileId) {
+    final data = _pool[profileId];
+    return data != null && data.tabs.isNotEmpty;
+  }
+
+  static void closeAllForProfile(String profileId) {
+    final data = _pool.remove(profileId);
+    if (data != null) {
+      for (final t in data.tabs) {
+        t.disposeAll();
+      }
+    }
+  }
+}
+
+class ServerTerminalData {
+  final List<TerminalTabItem> tabs = [];
+  int activeIndex = 0;
+  int nextSlot = 1;
 }
 
 /// Advanced Termux / iTerm2-grade Multi-Tab SSH Terminal.
@@ -50,9 +115,11 @@ class LiveTerminal extends ConsumerStatefulWidget {
 
 class _LiveTerminalState extends ConsumerState<LiveTerminal>
     with AutomaticKeepAliveClientMixin {
-  final List<TerminalTabItem> _tabs = [];
-  int _activeTabIndex = 0;
-  int _tabCounter = 1;
+  ServerTerminalData get _data => TerminalSessionPool.getOrCreate(widget.profile.id);
+
+  List<TerminalTabItem> get _tabs => _data.tabs;
+  int get _activeTabIndex => _tabs.isNotEmpty ? _data.activeIndex.clamp(0, _tabs.length - 1) : 0;
+  set _activeTabIndex(int val) => _data.activeIndex = val;
 
   // Modifiers & Display
   bool _ctrlActive = false;
@@ -70,15 +137,53 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   @override
   void initState() {
     super.initState();
-    _addNewTab(title: '1. main');
+    if (_tabs.isEmpty) {
+      _initTabs();
+    } else {
+      // Re-bind fresh UI controllers to existing running tabs
+      for (final tab in _tabs) {
+        tab.rebindUi();
+        // If session dropped while away, reconnect to persistent tmux session!
+        if (tab.session == null) {
+          _connectTab(tab);
+        }
+      }
+      _updateNotification();
+    }
   }
 
-  Future<void> _addNewTab({String? title}) async {
-    final tabId = 'tab_${DateTime.now().millisecondsSinceEpoch}_${_tabCounter++}';
-    final tabTitle = title ?? '$_tabCounter. shell';
+  Future<void> _initTabs() async {
+    final cleanProfile = widget.profile.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    try {
+      final res = await ref.read(sshServiceProvider).exec(
+        widget.profile,
+        'tmux list-sessions -F "#{session_name}" 2>/dev/null | grep "^rvps_${cleanProfile}_slot_" | sort -V',
+        timeout: const Duration(seconds: 4),
+      );
+      final lines = res.stdout.trim().split('\n').where((l) => l.trim().isNotEmpty).toList();
+      if (lines.isNotEmpty && mounted && _tabs.isEmpty) {
+        for (final line in lines) {
+          final slotStr = line.replaceFirst('rvps_${cleanProfile}_slot_', '').trim();
+          final slot = int.tryParse(slotStr) ?? _data.nextSlot;
+          if (slot >= _data.nextSlot) {
+            _data.nextSlot = slot + 1;
+          }
+          await _addNewTab(title: '$slot. shell', slot: slot);
+        }
+        return;
+      }
+    } catch (_) {}
+
+    if (_tabs.isEmpty && mounted) {
+      await _addNewTab(title: '1. main', slot: 1);
+    }
+  }
+
+  Future<void> _addNewTab({String? title, int? slot}) async {
+    final effectiveSlot = slot ?? _data.nextSlot++;
+    final tabId = 'slot_$effectiveSlot';
+    final tabTitle = title ?? '$effectiveSlot. shell';
     final controller = TerminalController();
-    final focusNode = FocusNode();
-    final scrollController = ScrollController();
 
     late final Terminal terminal;
     late final TerminalTabItem tabItem;
@@ -86,15 +191,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     terminal = Terminal(
       maxLines: 5000,
       onOutput: (data) {
-        if (!mounted || tabItem.session == null) return;
+        if (tabItem.session == null) return;
         if (_ctrlActive && data.length == 1) {
           _sendCtrlToTab(tabItem, data);
-          setState(() => _ctrlActive = false);
+          if (mounted) setState(() => _ctrlActive = false);
           return;
         }
         if (_altActive && data.length == 1) {
           tabItem.session?.write(utf8.encode('\x1b$data'));
-          setState(() => _altActive = false);
+          if (mounted) setState(() => _altActive = false);
           return;
         }
         tabItem.session?.write(utf8.encode(data));
@@ -103,29 +208,46 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
     tabItem = TerminalTabItem(
       id: tabId,
+      slot: effectiveSlot,
       title: tabTitle,
       terminal: terminal,
       controller: controller,
-      focusNode: focusNode,
-      scrollController: scrollController,
     );
 
-    setState(() {
+    if (mounted) {
+      setState(() {
+        _tabs.add(tabItem);
+        _activeTabIndex = _tabs.length - 1;
+      });
+    } else {
       _tabs.add(tabItem);
       _activeTabIndex = _tabs.length - 1;
-    });
+    }
 
     await _connectTab(tabItem);
   }
 
+  String _buildTmuxCommand(TerminalTabItem tab) {
+    final cleanProfile = widget.profile.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    final sessionName = 'rvps_${cleanProfile}_slot_${tab.slot}';
+
+    return 'if command -v tmux >/dev/null 2>&1; then '
+        'tmux new-session -A -s "$sessionName" \\; set -g mouse on \\; set -g history-limit 50000; '
+        'else '
+        'shopt -u huponexit 2>/dev/null; trap "" HUP; exec bash; '
+        'fi\n';
+  }
+
   Future<void> _connectTab(TerminalTabItem tab) async {
     tab.reconnectTimer?.cancel();
-    setState(() {
-      tab.booting = true;
-      tab.error = null;
-      tab.isReconnecting = false;
-      tab.reconnectAttempts = 0;
-    });
+    if (mounted) {
+      setState(() {
+        tab.booting = true;
+        tab.error = null;
+        tab.isReconnecting = false;
+        tab.reconnectAttempts = 0;
+      });
+    }
 
     try {
       tab.terminal.onResize = (w, h, pw, ph) {
@@ -138,27 +260,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             rows: 24,
           );
 
-      if (!mounted) {
-        session.close();
-        return;
-      }
-
       tab.session = session;
       _setupSessionListeners(tab, session);
 
       // Update ongoing foreground notification
-      ref.read(notificationServiceProvider).showTerminalActiveNotification(
-            id: widget.profile.id.hashCode,
-            serverName: '${widget.profile.name} (${_tabs.length} Tabs)',
-            host: widget.profile.host,
-            port: widget.profile.port,
-          );
+      _updateNotification();
 
-      // Auto-attach isolated tmux persistent session per tab so tabs NEVER collide or close each other!
+      // Auto-attach isolated deterministic persistent session per slot
       Future.delayed(const Duration(milliseconds: 350), () {
-        if (!mounted || tab.session == null) return;
-        final cleanId = tab.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-        final tmuxCmd = 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s "rvps_${widget.profile.id}_$cleanId" \\; set -g mouse on \\; set -g history-limit 50000; else exec bash; fi\n';
+        if (tab.session == null) return;
+        final tmuxCmd = _buildTmuxCommand(tab);
         tab.session?.write(utf8.encode(tmuxCmd));
       });
 
@@ -183,9 +294,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     tab.outSub?.cancel();
     tab.errSub?.cancel();
 
+    // Directly write to terminal buffer even if unmounted so background output is never lost!
     tab.outSub = session.stdout.listen(
       (data) {
-        if (!mounted) return;
         try {
           tab.terminal.write(utf8.decode(data, allowMalformed: true));
         } catch (_) {}
@@ -200,7 +311,6 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
     tab.errSub = session.stderr.listen(
       (data) {
-        if (!mounted) return;
         try {
           tab.terminal.write(utf8.decode(data, allowMalformed: true));
         } catch (_) {}
@@ -216,15 +326,14 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   }
 
   void _handleSessionDisconnect(TerminalTabItem tab, {String? reason}) {
-    if (!mounted || tab.booting || tab.isReconnecting) return;
+    if (tab.booting || tab.isReconnecting) return;
 
     tab.session = null;
     tab.outSub?.cancel();
     tab.errSub?.cancel();
+    tab.isReconnecting = true;
 
-    setState(() {
-      tab.isReconnecting = true;
-    });
+    if (mounted) setState(() {});
 
     tab.terminal.write('\r\n\x1b[33m⚡ Network connection interrupted. Auto-reconnecting…\x1b[0m\r\n');
 
@@ -241,9 +350,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         : 10000;
 
     tab.reconnectTimer = Timer(Duration(milliseconds: delayMs), () async {
-      if (!mounted || !tab.isReconnecting) return;
+      if (!tab.isReconnecting) return;
       tab.reconnectAttempts++;
-      setState(() {});
+      if (mounted) setState(() {});
 
       try {
         ref.read(connectionManagerProvider).invalidate(widget.profile.id);
@@ -251,14 +360,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
         await _reconnectSession(tab);
       } catch (_) {
-        if (!mounted) return;
         if (tab.reconnectAttempts < 15) {
           _scheduleAutoReconnect(tab);
         } else {
-          setState(() {
-            tab.isReconnecting = false;
-            tab.error = 'Connection lost. Tap Reconnect to restart.';
-          });
+          tab.isReconnecting = false;
+          tab.error = 'Connection lost. Tap Reconnect to restart.';
+          if (mounted) setState(() {});
         }
       }
     });
@@ -275,11 +382,6 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           rows: 24,
         );
 
-    if (!mounted) {
-      session.close();
-      return;
-    }
-
     tab.session = session;
     tab.isReconnecting = false;
     tab.reconnectAttempts = 0;
@@ -287,54 +389,85 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
     _setupSessionListeners(tab, session);
 
-    // Re-attach to isolated persistent tmux session
-    final cleanId = tab.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-    final tmuxCmd = 'if command -v tmux >/dev/null 2>&1; then tmux new-session -A -s "rvps_${widget.profile.id}_$cleanId" \\; set -g mouse on \\; set -g history-limit 50000; else exec bash; fi\n';
+    // Re-attach to persistent tmux session
+    final tmuxCmd = _buildTmuxCommand(tab);
     session.write(utf8.encode(tmuxCmd));
 
     tab.terminal.write('\r\n\x1b[32m✔ Connection restored & re-attached to persistent session.\x1b[0m\r\n');
 
-    setState(() {});
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && tab.focusNode.canRequestFocus) {
-        tab.focusNode.requestFocus();
-      }
-    });
+    if (mounted) {
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && tab.focusNode.canRequestFocus) {
+          tab.focusNode.requestFocus();
+        }
+      });
+    }
   }
 
   void _cancelAutoReconnect(TerminalTabItem tab) {
     tab.reconnectTimer?.cancel();
-    setState(() {
-      tab.isReconnecting = false;
-      tab.reconnectAttempts = 0;
-      tab.error = 'Disconnected. Tap Reconnect to resume.';
-    });
+    if (mounted) {
+      setState(() {
+        tab.isReconnecting = false;
+        tab.reconnectAttempts = 0;
+        tab.error = 'Disconnected. Tap Reconnect to resume.';
+      });
+    }
+  }
+
+  void _updateNotification() {
+    if (_tabs.isEmpty) {
+      ref.read(notificationServiceProvider).cancelTerminalNotification(widget.profile.id.hashCode);
+    } else {
+      ref.read(notificationServiceProvider).showTerminalActiveNotification(
+        id: widget.profile.id.hashCode,
+        serverName: '${widget.profile.name} (${_tabs.length} Tabs)',
+        host: widget.profile.host,
+        port: widget.profile.port,
+      );
+    }
   }
 
   void _closeTab(int index) {
     if (index < 0 || index >= _tabs.length) return;
     final tab = _tabs[index];
 
-    tab.reconnectTimer?.cancel();
-    tab.outSub?.cancel();
-    tab.errSub?.cancel();
-    tab.session?.close();
-    tab.focusNode.dispose();
-    tab.controller.dispose();
-    tab.scrollController.dispose();
+    // Kill tmux session on server cleanly
+    final cleanProfile = widget.profile.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+    final sessionName = 'rvps_${cleanProfile}_slot_${tab.slot}';
+    try {
+      tab.session?.write(utf8.encode('exit\n'));
+      unawaited(ref.read(sshServiceProvider).exec(
+        widget.profile,
+        'tmux kill-session -t "$sessionName" 2>/dev/null',
+        timeout: const Duration(seconds: 4),
+      ));
+    } catch (_) {}
 
-    setState(() {
+    tab.disposeAll();
+
+    if (mounted) {
+      setState(() {
+        _tabs.removeAt(index);
+        if (_tabs.isEmpty) {
+          _activeTabIndex = 0;
+          _addNewTab(title: '1. main', slot: 1);
+        } else {
+          if (_activeTabIndex >= _tabs.length) {
+            _activeTabIndex = _tabs.length - 1;
+          }
+        }
+      });
+    } else {
       _tabs.removeAt(index);
       if (_tabs.isEmpty) {
         _activeTabIndex = 0;
-        _addNewTab(title: '1. main');
-      } else {
-        if (_activeTabIndex >= _tabs.length) {
-          _activeTabIndex = _tabs.length - 1;
-        }
+        _addNewTab(title: '1. main', slot: 1);
       }
-    });
+    }
+
+    _updateNotification();
 
     if (_tabs.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1090,15 +1223,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   @override
   void dispose() {
-    ref.read(notificationServiceProvider).cancelTerminalNotification(widget.profile.id.hashCode);
+    // When navigating away from this VPS or closing the screen,
+    // detach UI controllers (focusNode, scrollController) so they don't leak
+    // or throw "attached to multiple scroll views" errors when re-mounted,
+    // but KEEP SSH sessions, background streams, and tmux tabs alive in TerminalSessionPool!
     for (final tab in _tabs) {
-      tab.reconnectTimer?.cancel();
-      tab.outSub?.cancel();
-      tab.errSub?.cancel();
-      tab.session?.close();
-      tab.focusNode.dispose();
-      tab.controller.dispose();
-      tab.scrollController.dispose();
+      tab.detachUi();
     }
     super.dispose();
   }
