@@ -87,6 +87,9 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   double _cursorX = 512;
   double _cursorY = 384;
   bool _isDragLocked = false;
+  bool _isClicking = false;
+  Offset? _touchRipplePos;
+  Timer? _touchRippleTimer;
 
   // Multi-touch & gesture tracking
   final Map<int, PointerDownEvent> _activePointers = {};
@@ -118,7 +121,12 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     super.initState();
     _currentMode = widget.interactionMode;
     _currentFit = widget.displayFit;
+    _transformationController.addListener(_onTransformChanged);
     _initVnc();
+  }
+
+  void _onTransformChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -316,6 +324,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _clipboardTimer?.cancel();
     _watchdogTimer?.cancel();
     _longPressTimer?.cancel();
+    _touchRippleTimer?.cancel();
     _currentImage?.dispose();
     _currentImage = null;
     _frameBuffer = none();
@@ -325,6 +334,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
   @override
   void dispose() {
+    _transformationController.removeListener(_onTransformChanged);
     _disposeVnc();
     _transformationController.dispose();
     super.dispose();
@@ -411,10 +421,15 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _cursorY = py.toDouble();
     _requestFrameUpdate();
 
+    setState(() {
+      _isClicking = true;
+    });
+
     if (rightClick) {
       sendPointer(x: px, y: py, button3Down: true);
       Future.delayed(const Duration(milliseconds: 60), () {
         sendPointer(x: px, y: py, button3Down: false);
+        if (mounted) setState(() => _isClicking = false);
       });
       return;
     }
@@ -423,6 +438,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       sendPointer(x: px, y: py, button2Down: true);
       Future.delayed(const Duration(milliseconds: 60), () {
         sendPointer(x: px, y: py, button2Down: false);
+        if (mounted) setState(() => _isClicking = false);
       });
       return;
     }
@@ -430,11 +446,14 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     sendPointer(x: px, y: py, button1Down: true);
     Future.delayed(const Duration(milliseconds: 60), () {
       sendPointer(x: px, y: py, button1Down: false);
+      if (mounted) setState(() => _isClicking = false);
       if (doubleClick) {
         Future.delayed(const Duration(milliseconds: 80), () {
+          if (mounted) setState(() => _isClicking = true);
           sendPointer(x: px, y: py, button1Down: true);
           Future.delayed(const Duration(milliseconds: 60), () {
             sendPointer(x: px, y: py, button1Down: false);
+            if (mounted) setState(() => _isClicking = false);
           });
         });
       }
@@ -514,6 +533,34 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     );
   }
 
+  // Convert remote desktop pixel coordinate to current phone viewport screen coordinate
+  Offset _remoteToViewport(Offset remotePos, Size canvasSize, Size viewportSize) {
+    final double canvasLeft = (viewportSize.width - canvasSize.width) / 2;
+    final double canvasTop = (viewportSize.height - canvasSize.height) / 2;
+
+    final double localX = (remotePos.dx / _remoteWidth) * canvasSize.width;
+    final double localY = (remotePos.dy / _remoteHeight) * canvasSize.height;
+
+    final double sceneX = canvasLeft + localX;
+    final double sceneY = canvasTop + localY;
+
+    return MatrixUtils.transformPoint(_transformationController.value, Offset(sceneX, sceneY));
+  }
+
+  void _showTouchRipple(Offset pos) {
+    _touchRippleTimer?.cancel();
+    setState(() {
+      _touchRipplePos = pos;
+    });
+    _touchRippleTimer = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) {
+        setState(() {
+          _touchRipplePos = null;
+        });
+      }
+    });
+  }
+
   // ────────────────── Multi-Touch Gesture Recognizers ──────────────────
 
   void _handlePointerDown(PointerDownEvent event, Size canvasSize, Size viewportSize) {
@@ -578,7 +625,8 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
       if (_currentMode == VncInteractionMode.touch) {
         // Direct Touch mode: 1-finger drag moves the remote cursor with button1Down = true (drags window / text selection)
-        if (_isDragLocked || _isSingleFingerDragging || dist > 12) {
+        // High drag slop threshold (28px) guarantees natural human taps don't misfire as drag operations
+        if (_isDragLocked || _isSingleFingerDragging || dist > 28) {
           _isSingleFingerDragging = true;
           final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
           if (remotePos != null) {
@@ -593,8 +641,16 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         }
       } else if (_currentMode == VncInteractionMode.trackpad) {
         // Virtual Trackpad mode: single finger moves mouse cursor across desktop smoothly
-        _cursorX = (_cursorX + event.localDelta.dx * widget.mouseSensitivity).clamp(0.0, _remoteWidth - 1.0);
-        _cursorY = (_cursorY + event.localDelta.dy * widget.mouseSensitivity).clamp(0.0, _remoteHeight - 1.0);
+        // Scale delta to match full desktop aspect ratio for natural 1:1 physical tracking
+        final double scaleFactorX = canvasSize.width > 0 ? (_remoteWidth / canvasSize.width) : 1.0;
+        final double scaleFactorY = canvasSize.height > 0 ? (_remoteHeight / canvasSize.height) : 1.0;
+
+        setState(() {
+          _cursorX = (_cursorX + event.localDelta.dx * scaleFactorX * widget.mouseSensitivity)
+              .clamp(0.0, _remoteWidth - 1.0);
+          _cursorY = (_cursorY + event.localDelta.dy * scaleFactorY * widget.mouseSensitivity)
+              .clamp(0.0, _remoteHeight - 1.0);
+        });
 
         final now = DateTime.now();
         if (_lastPointerSendTime == null || now.difference(_lastPointerSendTime!).inMilliseconds >= 16) {
@@ -641,7 +697,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       if (_isSingleFingerDragging) {
         _isSingleFingerDragging = false;
         sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
-      } else if (dist < 14 && elapsed < 350) {
+      } else if (dist < 26 && elapsed < 400) {
         if (_currentMode == VncInteractionMode.trackpad) {
           // Trackpad tap: Left click at the CURRENT mouse cursor position
           final isDouble = _lastTapUpTime != null &&
@@ -658,10 +714,11 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           // Direct Touch: Tap at exact remote pixel
           final remotePos = _toRemoteCoords(event.localPosition, canvasSize, viewportSize);
           if (remotePos != null) {
+            _showTouchRipple(event.localPosition);
             final isDouble = _lastTapUpTime != null &&
                 now.difference(_lastTapUpTime!).inMilliseconds < 300 &&
                 _lastTapUpPos != null &&
-                (event.localPosition - _lastTapUpPos!).distance < 25;
+                (event.localPosition - _lastTapUpPos!).distance < 30;
 
             if (isDouble) {
               sendClick(atX: remotePos.dx.toInt(), atY: remotePos.dy.toInt(), doubleClick: true);
@@ -744,29 +801,163 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           ),
         );
 
+        final cursorScreenPos = _remoteToViewport(
+          Offset(_cursorX, _cursorY),
+          canvasSize,
+          viewportSize,
+        );
+
         return Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (e) => _handlePointerDown(e, canvasSize, viewportSize),
           onPointerMove: (e) => _handlePointerMove(e, canvasSize, viewportSize),
           onPointerUp: (e) => _handlePointerUp(e, canvasSize, viewportSize),
           onPointerCancel: _handlePointerCancel,
-          child: InteractiveViewer(
-            transformationController: _transformationController,
-            minScale: 0.8,
-            maxScale: 8.0,
-            // In Trackpad or Touch mode, single finger NEVER pans the viewport!
-            // Pan is only enabled when user explicitly activates PanZoom mode, or uses 2 fingers
-            panEnabled: _currentMode == VncInteractionMode.panZoom,
-            scaleEnabled: true,
-            boundaryMargin: const EdgeInsets.all(400),
-            child: SizedBox(
-              width: screenWidth,
-              height: screenHeight,
-              child: canvasWidget,
-            ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              InteractiveViewer(
+                transformationController: _transformationController,
+                minScale: 0.8,
+                maxScale: 8.0,
+                // In Trackpad or Touch mode, single finger NEVER pans the viewport!
+                // Pan is only enabled when user explicitly activates PanZoom mode, or uses 2 fingers
+                panEnabled: _currentMode == VncInteractionMode.panZoom,
+                scaleEnabled: true,
+                boundaryMargin: const EdgeInsets.all(400),
+                child: SizedBox(
+                  width: screenWidth,
+                  height: screenHeight,
+                  child: canvasWidget,
+                ),
+              ),
+              if (_currentMode == VncInteractionMode.trackpad)
+                _DesktopMouseCursor(
+                  position: cursorScreenPos,
+                  isClicking: _isClicking,
+                  isDragLocked: _isDragLocked,
+                ),
+              if (_touchRipplePos != null)
+                _TouchRippleIndicator(position: _touchRipplePos!),
+            ],
           ),
         );
       },
+    );
+  }
+}
+
+/// Ultra-smooth client-side OS mouse cursor arrow for Virtual Trackpad mode.
+/// Tracks remote pointer position at 60/120 FPS, with click and drag visual states.
+class _DesktopMouseCursor extends StatelessWidget {
+  const _DesktopMouseCursor({
+    required this.position,
+    required this.isClicking,
+    required this.isDragLocked,
+  });
+
+  final Offset position;
+  final bool isClicking;
+  final bool isDragLocked;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: position.dx,
+      top: position.dy,
+      child: IgnorePointer(
+        child: CustomPaint(
+          size: const Size(22, 24),
+          painter: _MouseCursorPainter(
+            isClicking: isClicking,
+            isDragLocked: isDragLocked,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MouseCursorPainter extends CustomPainter {
+  _MouseCursorPainter({
+    required this.isClicking,
+    required this.isDragLocked,
+  });
+
+  final bool isClicking;
+  final bool isDragLocked;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Path path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(0, 18)
+      ..lineTo(4.5, 14)
+      ..lineTo(8.5, 21)
+      ..lineTo(11, 19.5)
+      ..lineTo(7, 12.8)
+      ..lineTo(12.5, 12.8)
+      ..close();
+
+    // Drop shadow
+    final shadowPaint = Paint()
+      ..color = Colors.black.withOpacity(0.4)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2);
+    canvas.save();
+    canvas.translate(1.5, 1.5);
+    canvas.drawPath(path, shadowPaint);
+    canvas.restore();
+
+    // Fill color
+    final Color fillColor = isDragLocked
+        ? const Color(0xFFEF4444) // Vivid Red for Drag Lock
+        : (isClicking ? const Color(0xFF6366F1) : Colors.white); // Indigo when clicking, White default
+
+    final fillPaint = Paint()
+      ..color = fillColor
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(path, fillPaint);
+
+    // Dark stroke outline
+    final strokePaint = Paint()
+      ..color = const Color(0xFF0F172A)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MouseCursorPainter oldDelegate) {
+    return oldDelegate.isClicking != isClicking || oldDelegate.isDragLocked != isDragLocked;
+  }
+}
+
+/// Instant visual ripple feedback when tapping in Direct Touch mode
+class _TouchRippleIndicator extends StatelessWidget {
+  const _TouchRippleIndicator({required this.position});
+
+  final Offset position;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: position.dx - 20,
+      top: position.dy - 20,
+      child: IgnorePointer(
+        child: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: const Color(0xFF6366F1).withOpacity(0.25),
+            border: Border.all(
+              color: const Color(0xFF6366F1).withOpacity(0.7),
+              width: 2,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
