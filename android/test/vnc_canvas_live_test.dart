@@ -2,7 +2,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:remotevps/features/vps/vnc_viewer_canvas.dart';
+import 'package:node_pailot/features/vps/vnc_viewer_canvas.dart';
 
 /// Live regression test for the VNC canvas against a REAL VNC server.
 ///
@@ -13,8 +13,6 @@ void main() {
   testWidgets('VNC canvas keeps updating and forwards pointer input', (tester) async {
     const port = 5998;
     const password = 'test1234';
-
-    final key = GlobalKey<VncViewerCanvasState>();
 
     await tester.pumpWidget(
       const MaterialApp(

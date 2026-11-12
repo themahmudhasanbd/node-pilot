@@ -1,4 +1,4 @@
-package pro.remotevps.remotevps
+package pro.nodepailot.app
 
 import io.flutter.embedding.android.FlutterFragmentActivity
 

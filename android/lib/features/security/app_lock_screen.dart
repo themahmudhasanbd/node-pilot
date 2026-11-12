@@ -51,7 +51,7 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
 
     final sec = ref.read(securityServiceProvider);
     final success = await sec.authenticateWithBiometrics(
-      reason: 'Scan fingerprint or Face to unlock RemoteVPS',
+      reason: 'Scan fingerprint or Face to unlock Node Pailot',
     );
 
     if (mounted) {
@@ -131,7 +131,7 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  'RemoteVPS Protected',
+                  'Node Pailot Protected',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,

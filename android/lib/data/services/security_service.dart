@@ -65,7 +65,7 @@ class SecurityService {
   }
 
   Future<bool> authenticateWithBiometrics({
-    String reason = 'Authenticate to access RemoteVPS',
+    String reason = 'Authenticate to access Node Pailot',
   }) async {
     try {
       final canCheck = await canCheckBiometrics();

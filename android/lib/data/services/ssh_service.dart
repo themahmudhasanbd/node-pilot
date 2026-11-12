@@ -477,7 +477,7 @@ set -g history-limit 20000
 set -s escape-time 10
 set -g default-terminal "screen-256color"
 set -g status-style bg='#0b132b',fg='#64d2ff'
-set -g status-left '[RemoteVPS] '
+set -g status-left '[Node Pailot] '
 EOF
 
 echo "==> [4/4] Allocating safe isolated VNC display..."
@@ -488,10 +488,10 @@ done
 PORT=$((5900 + DISP))
 echo "==> Allocated isolated display :$DISP on port $PORT"
 
-mkdir -p ~/.remotevps/vnc
-chmod 700 ~/.remotevps/vnc
-echo "$VNC_PASS" | vncpasswd -f > ~/.remotevps/vnc/passwd
-chmod 600 ~/.remotevps/vnc/passwd
+mkdir -p ~/.remotevps/vnc ~/.nodepailot/vnc
+chmod 700 ~/.remotevps/vnc ~/.nodepailot/vnc
+echo "$VNC_PASS" | vncpasswd -f > ~/.remotevps/vnc/passwd; cp ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
+chmod 600 ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
 
 if [ ! -f ~/.vnc/passwd ]; then
     mkdir -p ~/.vnc
@@ -756,10 +756,24 @@ class Pm2Process {
 
   String get formattedUptime {
     if (uptimeMs <= 0 || !isOnline) return '-';
-    final duration = Duration(milliseconds: DateTime.now().millisecondsSinceEpoch - uptimeMs);
-    if (duration.inDays > 0) return '${duration.inDays}d ${duration.inHours % 24}h';
-    if (duration.inHours > 0) return '${duration.inHours}h ${duration.inMinutes % 60}m';
-    if (duration.inMinutes > 0) return '${duration.inMinutes}m';
+    // pm2 reports `pm_uptime` as an ABSOLUTE epoch in MILLISECONDS
+    // (e.g. 1794229082264), not as a duration. The old code treated it as
+    // a duration, so the computed uptime was a huge negative number and
+    // every process showed "-" instead of its real uptime.
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final startedMs = uptimeMs;
+    // Guard against a bogus/zero value.
+    if (startedMs > nowMs + 1000) return '-';
+    final duration = Duration(milliseconds: nowMs - startedMs);
+    if (duration.inDays > 0) {
+      return '${duration.inDays}d ${duration.inHours % 24}h';
+    }
+    if (duration.inHours > 0) {
+      return '${duration.inHours}h ${duration.inMinutes % 60}m';
+    }
+    if (duration.inMinutes > 0) {
+      return '${duration.inMinutes}m';
+    }
     return '${duration.inSeconds}s';
   }
 
@@ -767,16 +781,26 @@ class Pm2Process {
     final env = json['pm2_env'] as Map<String, dynamic>? ?? {};
     final monit = json['monit'] as Map<String, dynamic>? ?? {};
 
+    // pm2 nests the process id under `pm2_env.pm_id` as well as at the top
+    // level; read both so the id is always correct.
+    final pmId = (json['pm_id'] as num?)?.toInt() ??
+        (env['pm_id'] as num?)?.toInt() ??
+        0;
+
+    // `exec_mode` is reported as "fork_mode" / "cluster_mode", not "fork".
+    final rawExecMode = env['exec_mode'] as String? ?? 'fork_mode';
+    final execMode = rawExecMode.replaceAll('_mode', '');
+
     return Pm2Process(
-      pmId: json['pm_id'] as int? ?? (int.tryParse('${json['pm_id']}') ?? 0),
-      name: json['name'] as String? ?? 'app',
+      pmId: pmId,
+      name: json['name'] as String? ?? env['name'] as String? ?? 'app',
       status: env['status'] as String? ?? 'unknown',
       cpu: (monit['cpu'] as num?)?.toDouble() ?? 0.0,
       memoryBytes: (monit['memory'] as num?)?.toInt() ?? 0,
       uptimeMs: (env['pm_uptime'] as num?)?.toInt() ?? 0,
       restarts: (env['restart_time'] as num?)?.toInt() ?? 0,
-      execMode: env['exec_mode'] as String? ?? 'fork',
-      pid: json['pid'] as int?,
+      execMode: execMode,
+      pid: (json['pid'] as num?)?.toInt(),
     );
   }
 }

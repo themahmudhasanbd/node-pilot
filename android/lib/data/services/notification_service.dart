@@ -9,11 +9,11 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
 
-  static const String _kTerminalChannelId = 'remotevps_terminal_channel';
+  static const String _kTerminalChannelId = 'nodepailot_terminal_channel';
   static const String _kTerminalChannelName = 'Terminal Sessions';
   static const String _kTerminalChannelDesc = 'Ongoing active SSH terminal sessions';
 
-  static const String _kTransferChannelId = 'remotevps_transfer_channel';
+  static const String _kTransferChannelId = 'nodepailot_transfer_channel';
   static const String _kTransferChannelName = 'File Transfers';
   static const String _kTransferChannelDesc = 'Background SFTP download and upload progress';
 

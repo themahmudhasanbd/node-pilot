@@ -32,7 +32,7 @@ class RemoteVpsApp extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
-      title: 'RemoteVPS',
+      title: 'Node Pailot',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: AppTheme.light,

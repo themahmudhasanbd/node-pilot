@@ -48,7 +48,7 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
             ),
             const SizedBox(width: 10),
             Text(
-              'RemoteVPS',
+              'Node Pailot',
               style: TextStyle(
                 fontWeight: FontWeight.w800,
                 fontSize: 19,

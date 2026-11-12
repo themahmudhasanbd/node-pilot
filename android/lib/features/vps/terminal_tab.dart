@@ -709,7 +709,320 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
-  /// Font size changes the cell grid of EVERY mounted terminal, so every
+  // ──────────────────── Remote (tmux) scrollback control ────────────────────
+  //
+  // The app ALWAYS runs the shell inside a tmux session, and tmux owns the
+  // real scrollback — the local xterm buffer only holds the visible pane.
+  //
+  // tmux 3.2's `WheelUpPane` binding is guarded by
+  // `#{||:#{pane_in_mode},#{mouse_any_flag}}`, and `mouse_any_flag` stays
+  // 0 for a plain SSH client, so tmux SILENTLY IGNORES the wheel. The
+  // result: the local buffer was empty, the wheel went nowhere and scrolling
+  // looked completely dead.
+  //
+  // Driving tmux's own `scroll-up`/`scroll-down` commands over a second SSH
+  // channel is the only reliable way to scroll the history.
+
+  /// Decides how a scroll gesture must be applied.
+  ///
+  /// The app always runs the shell inside tmux, and tmux OWNS the real
+  /// scrollback. tmux 3.2's `WheelUpPane` binding is guarded by
+  /// `#{||:#{pane_in_mode},#{mouse_any_flag}}` and `mouse_any_flag` stays 0
+  /// for a plain SSH client → tmux silently IGNORES the wheel. So the local
+  /// xterm buffer is empty and the wheel went nowhere: scrolling looked
+  /// completely dead.
+  ///
+  /// Therefore: scroll the remote tmux history over SSH.
+  void _handleScrollGesture(
+    double deltaY,
+    double lineHeight,
+    Offset localPos,
+    bool isAlt,
+    bool hasLocal,
+  ) {
+    if (isAlt) {
+      // Alt-buffer apps (vim/htop/less) own their own viewport: forward the
+      // wheel to the remote app so it can scroll its own screen.
+      _forwardWheelRemote(deltaY, lineHeight, localPos);
+      return;
+    }
+    if (!hasLocal) {
+      // The local buffer has no scrollback → the remote (tmux) owns it.
+      _scrollTmux(deltaY, lineHeight);
+      return;
+    }
+    // A plain (non-tmux) session with local scrollback: xterm's own
+    // Scrollable already handles the drag, so nothing to do here.
+  }
+
+  /// Forwards a wheel gesture to the remote application (vim, htop, less ...).
+  void _forwardWheelRemote(double deltaY, double lineHeight, Offset localPos) {
+    final tab = _activeTab;
+    if (tab == null || tab.session == null) return;
+
+    _remoteWheelAccumulator += deltaY;
+    final lines = (_remoteWheelAccumulator / lineHeight).toInt();
+    if (lines == 0) return;
+    _remoteWheelAccumulator -= (lines * lineHeight);
+
+    // Dragging the content UP (negative deltaY) must scroll BACK in history.
+    final up = lines < 0;
+    final cell = _cellFromLocalOffsetFor(tab, localPos);
+    for (int i = 0; i < lines.abs(); i++) {
+      final handled = tab.terminal.mouseInput(
+        up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
+        TerminalMouseButtonState.down,
+        cell,
+      );
+      if (!handled) {
+        tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
+      }
+    }
+  }
+
+  double _remoteWheelAccumulator = 0.0;
+
+  /// Cell offset for a local pointer position (real cell metrics).
+  CellOffset _cellFromLocalOffsetFor(TerminalTabItem tab, Offset localPos) {
+    const padLeft = 2.0;
+    const padTop = 4.0;
+    final cell = _cellSizeFor(tab);
+    final charWidth =
+        cell != null && cell.width > 0 ? cell.width : (_fontSize * 0.6);
+    final lineHeight =
+        cell != null && cell.height > 0 ? cell.height : (_fontSize * 1.25);
+    final scrollY =
+        tab.scrollController.hasClients ? tab.scrollController.offset : 0.0;
+
+    final x = (localPos.dx - padLeft).clamp(0.0, double.infinity);
+    final y = (localPos.dy - padTop + scrollY).clamp(0.0, double.infinity);
+
+    final viewWidth = tab.terminal.viewWidth > 0 ? tab.terminal.viewWidth : 80;
+    final col = (x / charWidth).floor().clamp(0, viewWidth - 1);
+    final linesCount = tab.terminal.buffer.lines.length;
+    final maxRow = linesCount > 0 ? linesCount - 1 : 0;
+    final row = (y / lineHeight).floor().clamp(0, maxRow);
+    return CellOffset(col, row);
+  }
+
+  Size? _cellSizeFor(TerminalTabItem tab) {
+    final state = tab.terminalViewKey.currentState;
+    if (state == null) return null;
+    try {
+      return state.renderTerminal.cellSize;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// True when the active tab has a live shell (and therefore a tmux session).
+  bool get _isTmuxSession => _activeTab?.session != null;
+
+  String _tmuxSessionName(TerminalTabItem tab) =>
+      'rvps_${widget.profile.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}_slot_${tab.slot}';
+
+  /// Scrolls the remote tmux history by [steps] lines.
+  ///
+  /// The app's own SSH PTY IS the tmux client, so the reliable way to scroll
+  /// tmux's scrollback is to send tmux the keys it binds for that:
+  /// `C-b` (prefix) + `[` enters copy-mode, then tmux's `scroll-up`
+  /// command moves the viewport.
+  ///
+  /// Two tmux 3.2 quirks were found by live reproduction:
+  ///   1. `tmux copy-mode` (the COMMAND) never initialises the scroll region,
+  ///      so `scroll-up` does nothing (`scroll_position` stays 0).
+  ///   2. `send-keys -X scroll-up` without the `-N` repeat count ALSO does
+  ///      nothing. tmux's own `WheelUpPane` binding uses
+  ///      `send-keys -X -N 5 scroll-up` — with `-N` it works (verified live:
+  ///      scroll_position 0 -> 5).
+  ///
+  /// So: enter copy-mode via the key binding over the PTY, then issue
+  /// `scroll-up -N <steps>` over SSH.
+  void _runTmuxScroll(String direction, int steps) {
+    final tab = _activeTab;
+    final session = tab?.session;
+    if (tab == null || session == null) return;
+
+    // STEP 1 — enter tmux copy-mode through the KEY binding (prefix + '[').
+    // The `copy-mode` COMMAND does NOT initialise the scroll region in
+    // tmux 3.2, so the scroll command that follows would be a no-op.
+    session.write(utf8.encode('\x02['));
+
+    // STEP 2 — move the viewport. `-N <count>` is mandatory in tmux 3.2:
+    // without the repeat count `scroll-up` silently does nothing.
+    final count = steps.clamp(1, 40);
+    final cmd = 'tmux -t "${_tmuxSessionName(tab)}" send-keys -X -N $count scroll-$direction 2>/dev/null; true';
+    try {
+      ref.read(sshServiceProvider).exec(
+            widget.profile,
+            cmd,
+            timeout: const Duration(seconds: 6),
+          );
+    } catch (_) {}
+  }
+
+  /// Jumps the remote tmux scrollback back to the bottom (live prompt).
+  void _scrollTmuxToBottom() {
+    final tab = _activeTab;
+    if (tab == null || tab.session == null) return;
+    // ESC leaves copy-mode and returns to the live pane.
+    tab.session?.write(utf8.encode('\x1b'));
+  }
+
+  /// Accumulates wheel deltas so a partial line still scrolls.
+  double _tmuxWheelAccumulator = 0.0;
+
+  void _scrollTmux(double deltaY, double lineHeight) {
+    _tmuxWheelAccumulator += deltaY;
+    final lines = (_tmuxWheelAccumulator / lineHeight).toInt();
+    if (lines == 0) return;
+    _tmuxWheelAccumulator -= (lines * lineHeight);
+
+    // Dragging the content DOWN (positive deltaY) walks BACK into history.
+    // tmux's `scroll-up` moves one line per repetition, so `lines` is the
+    // step count.
+    _runTmuxScroll(lines > 0 ? 'up' : 'down', lines.abs());
+  }
+
+  /// Fetches the full remote scrollback of the tmux session.
+  Future<String> _fetchTmuxScrollback() async {
+    final tab = _activeTab;
+    if (tab == null) return '';
+    final res = await ref.read(sshServiceProvider).exec(
+          widget.profile,
+          'tmux -t "${_tmuxSessionName(tab)}" capture-pane -p -S - 2>/dev/null',
+          timeout: const Duration(seconds: 12),
+        );
+    return res.stdout;
+  }
+
+  /// Searches the REAL remote scrollback (tmux history) for [query].
+  ///
+  /// The local xterm buffer only contains the visible pane when the shell
+  /// runs inside tmux, so a local search always came back empty.
+  void _searchTmuxScrollback(String query, void Function(List<String>) onDone) {
+    final tab = _activeTab;
+    if (tab == null) {
+      onDone(const []);
+      return;
+    }
+    final q = query.replaceAll("'", "'\\''");
+    final cmd = 'tmux -t "${_tmuxSessionName(tab)}" capture-pane -p -S - 2>/dev/null '
+        "| grep -n -i -- '$q' | head -n 120";
+
+    try {
+      ref.read(sshServiceProvider)
+          .exec(
+            widget.profile,
+            cmd,
+            timeout: const Duration(seconds: 12),
+          )
+          .then((res) {
+            final matches = <String>[];
+            for (final rawLine in res.stdout.split('\n')) {
+              final line = rawLine.trim();
+              if (line.isEmpty) continue;
+              // grep -n prefixes "123:" — keep it as a line reference.
+              matches.add(line);
+              if (matches.length >= 120) break;
+            }
+            onDone(matches);
+          })
+          .catchError((_) => onDone(const []));
+    } catch (_) {
+      onDone(const []);
+    }
+  }
+
+  /// Whether the draggable scrollbar overlay should be visible.
+  ///
+  /// Inside tmux the local buffer has no scrollback, so the local
+  /// ScrollController can never report a position. In that case the
+  /// scrollbar is driven by the REMOTE history instead.
+  bool get _showScrollbar {
+    final tab = _activeTab;
+    if (tab == null || tab.session == null) return false;
+    if (_isTmuxSession) return true;
+    return tab.scrollController.hasClients &&
+        tab.scrollController.position.maxScrollExtent > 0;
+  }
+
+  /// Normalised scroll position (0 = oldest, 1 = newest) for the scrollbar thumb.
+  double get _scrollFraction {
+    final tab = _activeTab;
+    if (tab == null || !tab.scrollController.hasClients) return 1;
+    final pos = tab.scrollController.position;
+    final range = pos.maxScrollExtent - pos.minScrollExtent;
+    if (range <= 0) return 1;
+    return ((pos.pixels - pos.minScrollExtent) / range).clamp(0.0, 1.0);
+  }
+
+  /// Right-edge draggable scrollbar.
+  ///
+  /// The previous "scrollbar" was a static 4px decoration with no
+  /// behaviour: it looked like a scrollbar but could never be dragged. This
+  /// one is draggable and also works for the remote tmux scrollback.
+  Widget _buildDraggableScrollbar() {
+    final fraction = _scrollFraction;
+    final tab = _activeTab;
+    if (tab == null) return const SizedBox.shrink();
+    return Positioned(
+      right: 0,
+      top: 12,
+      bottom: 12,
+      width: 26,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragUpdate: (details) {
+          final delta = details.delta.dy;
+          if (delta.abs() < 0.5) return;
+          if (_isTmuxSession) {
+            // Remote scrollback: one drag step == a few history lines.
+            _scrollTmux(delta, 14);
+          } else {
+            final pos = tab.scrollController.position;
+            final range = pos.maxScrollExtent - pos.minScrollExtent;
+            if (range <= 0) return;
+            final next = (pos.pixels + delta * 3).clamp(
+              pos.minScrollExtent,
+              pos.maxScrollExtent,
+            );
+            tab.scrollController.jumpTo(next);
+          }
+        },
+        onTapDown: (details) {
+          if (_isTmuxSession) {
+            _scrollTmux(details.localPosition.dy, 60);
+          } else {
+            final pos = tab.scrollController.position;
+            final range = pos.maxScrollExtent - pos.minScrollExtent;
+            if (range <= 0) return;
+            final target = pos.minScrollExtent +
+                (details.localPosition.dy / 400).clamp(0.0, 1.0) * range;
+            tab.scrollController.jumpTo(target);
+          }
+        },
+        child: Align(
+          alignment: Alignment(0, (fraction * 2) - 1),
+          child: Container(
+            width: 5,
+            height: 46,
+            decoration: BoxDecoration(
+              color: AppColors.primary.withValues(alpha: 0.85),
+              borderRadius: BorderRadius.circular(3),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  blurRadius: 5,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
   /// live SSH PTY must be re-sized — not only the visible one. Otherwise the
   /// background tabs keep a stale cols/rows and their output renders garbled
   /// when you switch back to them.
@@ -850,7 +1163,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     try {
-      final text = tab.terminal.buffer.getText();
+      // Inside tmux the local buffer only holds the visible pane, so "copy
+      // all" copied almost nothing. Pull the real scrollback from tmux.
+      final text =
+          _isTmuxSession ? await _fetchTmuxScrollback() : tab.terminal.buffer.getText();
+      if (!mounted) return;
       if (text.trim().isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -920,6 +1237,19 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
               setSheetState(() => matchResults = []);
               return;
             }
+
+            // Inside tmux the local xterm buffer only holds the VISIBLE
+            // pane, so searching it always came back empty. Pull the real
+            // scrollback from tmux instead.
+            if (_isTmuxSession) {
+              setSheetState(() => matchResults = []);
+              _searchTmuxScrollback(query, (results) {
+                if (!mounted) return;
+                setSheetState(() => matchResults = results);
+              });
+              return;
+            }
+
             final fullText = tab.terminal.buffer.getText();
             final lines = fullText.split('\n');
             final matches = <String>[];
@@ -1353,6 +1683,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
+    // tmux owns the real scrollback and ignores raw wheel events from a
+    // plain SSH client, so scroll the remote tmux history directly.
+    if (_isTmuxSession) {
+      _runTmuxScroll('up', 5);
+      return;
+    }
     // NOTE: do NOT gate on `mouseMode != MouseMode.none`. The app always runs
     // inside tmux with `set -g mouse on`, so mouseMode is ALWAYS active and
     // that check made local scrollback unreachable.
@@ -1380,6 +1716,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
+    if (_isTmuxSession) {
+      _runTmuxScroll('down', 5);
+      return;
+    }
     if (!hasLocal || tab.terminal.isUsingAltBuffer) {
       final handled = tab.terminal.mouseInput(
         TerminalMouseButton.wheelDown,
@@ -1945,6 +2285,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       fontSize: _fontSize,
       selectModeActive: _selectModeActive,
       onSyncVpsClipboard: _syncToVpsClipboard,
+      onScroll: (deltaY, lineHeight, pos, isAlt, hasLocal) =>
+          _handleScrollGesture(deltaY, lineHeight, pos, isAlt, hasLocal),
+      showScrollbar: _showScrollbar,
+      buildScrollbar: (ctx) => _buildDraggableScrollbar(),
+      onScrollToBottom: _scrollTmuxToBottom,
       child: terminalWidget,
     );
   }
@@ -1957,6 +2302,10 @@ class _TerminalScrollGestureWrapper extends StatefulWidget {
     required this.selectModeActive,
     required this.child,
     this.onSyncVpsClipboard,
+    this.onScroll,
+    this.showScrollbar = false,
+    this.buildScrollbar,
+    this.onScrollToBottom,
   });
 
   final TerminalTabItem tab;
@@ -1965,6 +2314,26 @@ class _TerminalScrollGestureWrapper extends StatefulWidget {
   final Widget child;
   final ValueChanged<String>? onSyncVpsClipboard;
 
+  /// Handles a scroll gesture. The parent owns the SSH client, so it decides
+  /// whether to scroll the remote tmux history, forward a wheel to the remote
+  /// app, or leave the local scrollback to xterm.
+  final void Function(
+    double deltaY,
+    double lineHeight,
+    Offset localPos,
+    bool isAlt,
+    bool hasLocal,
+  )? onScroll;
+
+  /// Whether the draggable scrollbar overlay should be shown.
+  final bool showScrollbar;
+
+  /// Builds the scrollbar overlay (the parent needs SSH access for it).
+  final Widget Function(BuildContext context)? buildScrollbar;
+
+  /// Jumps the remote tmux scrollback back to the bottom.
+  final VoidCallback? onScrollToBottom;
+
   @override
   State<_TerminalScrollGestureWrapper> createState() =>
       _TerminalScrollGestureWrapperState();
@@ -1972,7 +2341,6 @@ class _TerminalScrollGestureWrapper extends StatefulWidget {
 
 class _TerminalScrollGestureWrapperState
     extends State<_TerminalScrollGestureWrapper> {
-  double _accumulatedDelta = 0.0;
   bool _isScrolledUp = false;
 
   // Text selection gesture state
@@ -2047,30 +2415,6 @@ class _TerminalScrollGestureWrapperState
     return CellOffset(col, row);
   }
 
-  /// Forward a wheel gesture to the remote application (tmux copy-mode,
-  /// vim, htop, less ...). Those apps own their own viewport, so a local
-  /// scroll would be invisible.
-  void _forwardWheelToRemote(double deltaY, double lineHeight, Offset localPos) {
-    _accumulatedDelta += deltaY;
-    final lines = (_accumulatedDelta / lineHeight).toInt();
-    if (lines == 0) return;
-    _accumulatedDelta -= (lines * lineHeight);
-
-    // Dragging the content UP (negative deltaY) must scroll BACK in history.
-    final up = lines < 0;
-    final cell = _cellFromLocalOffset(localPos);
-    for (int i = 0; i < lines.abs(); i++) {
-      final handled = widget.tab.terminal.mouseInput(
-        up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
-        TerminalMouseButtonState.down,
-        cell,
-      );
-      if (!handled) {
-        widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
-      }
-    }
-  }
-
   @override
   void initState() {
     super.initState();
@@ -2123,6 +2467,10 @@ class _TerminalScrollGestureWrapperState
         curve: Curves.easeOut,
       );
     }
+    // Ask the parent to jump the REMOTE tmux scrollback back to the bottom
+    // (the local buffer has no scrollback of its own).
+    widget.onScrollToBottom?.call();
+
     if (widget.tab.terminal.isUsingAltBuffer) {
       // Alt-buffer apps (vim/htop/less) own their own viewport. Exit copy-mode
       // instead of sending a literal 'q' which would QUIT the remote app.
@@ -2204,7 +2552,7 @@ class _TerminalScrollGestureWrapperState
                 HapticFeedback.selectionClick();
               }
             } else {
-              _accumulatedDelta = 0.0;
+              // (accumulator now lives in the parent)
               // Detect touch long-press (380ms) for direct word selection
               _longPressTimer = Timer(const Duration(milliseconds: 380), () {
                 if (!mounted) return;
@@ -2257,22 +2605,14 @@ class _TerminalScrollGestureWrapperState
             final hasLocal = widget.tab.scrollController.hasClients &&
                 widget.tab.scrollController.position.maxScrollExtent > 0;
 
-            // Alt-buffer apps (vim/htop/less) own their own viewport: forward the
-            // wheel to the remote app so it can scroll its own screen.
-            if (isAlt) {
-              _forwardWheelToRemote(deltaY, lineHeight, event.localPosition);
-              return;
-            }
-
-            // Normal buffer: the local xterm buffer holds the scrollback.
-            // xterm's own Scrollable already handles drag-scrolling, so we must
-            // NOT drive the same ScrollController here (double handling made
-            // scrolling fight itself and appear dead). Only forward to the
-            // remote when there is genuinely no local scrollback to show.
-            if (!hasLocal) {
-              _forwardWheelToRemote(deltaY, lineHeight, event.localPosition);
-              return;
-            }
+            // The app ALWAYS runs the shell inside tmux, and tmux OWNS the
+            // real scrollback. tmux 3.2 ignores raw wheel events from a
+            // plain SSH client (its WheelUpPane binding needs
+            // mouse_any_flag, which stays 0), so the local xterm buffer is
+            // empty and the wheel went nowhere -> scrolling looked dead.
+            //
+            // The parent owns the SSH client, so it performs the scroll.
+            widget.onScroll?.call(deltaY, lineHeight, event.localPosition, isAlt, hasLocal);
           },
           onPointerUp: (_) {
             _longPressTimer?.cancel();
@@ -2486,31 +2826,9 @@ class _TerminalScrollGestureWrapperState
             onVerticalDragUpdate: (details) {
               final dy = details.delta.dy;
               if (dy.abs() < 1) return;
-              // Drag up  -> scroll BACK in history (wheel up)
-              // Drag down -> scroll FORWARD          (wheel down)
-              final up = dy < 0;
-              final hasLocal = widget.tab.scrollController.hasClients &&
-                  widget.tab.scrollController.position.maxScrollExtent > 0;
-              final isAlt = widget.tab.terminal.isUsingAltBuffer;
-
-              if (isAlt || !hasLocal) {
-                // Alt-buffer app or tmux owns the scrollback: forward the wheel.
-                final cell = const CellOffset(0, 0);
-                for (int i = 0; i < (dy.abs() / 4).clamp(1, 4).toInt(); i++) {
-                  final handled = widget.tab.terminal.mouseInput(
-                    up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
-                    TerminalMouseButtonState.down,
-                    cell,
-                  );
-                  if (!handled) {
-                    widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
-                  }
-                }
-              } else {
-                final pos = widget.tab.scrollController.position;
-                final newOffset = (pos.pixels + dy * 3).clamp(pos.minScrollExtent, pos.maxScrollExtent);
-                widget.tab.scrollController.jumpTo(newOffset);
-              }
+              // The parent owns the SSH client and decides how to scroll
+              // (remote tmux history, remote app wheel, or local scrollback).
+              widget.onScroll?.call(dy, _lineHeight, Offset.zero, false, false);
             },
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 4),
