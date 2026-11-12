@@ -74,10 +74,26 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
   Timer? _clipboardTimer;
   Timer? _watchdogTimer;
   DateTime _lastFrameReceived = DateTime.now();
-  Uint8List? _decodeBuffer;
+
+  /// Pointer/key events that arrived before the isolate's send port was known.
+  final List<RemoteFrameBufferIsolateSendMessage> _pendingPointerEvents = [];
+
+  /// Pending click/scroll timers. They are tracked so they can be cancelled
+  /// on dispose — otherwise a click right before leaving the screen kept a
+  /// timer alive and fired a stray button-up on the remote.
+  final List<Timer> _pendingTimers = [];
+
+  Timer _delayed(Duration duration, VoidCallback callback) {
+    late final Timer timer;
+    timer = Timer(duration, () {
+      _pendingTimers.remove(timer);
+      callback();
+    });
+    _pendingTimers.add(timer);
+    return timer;
+  }
 
   bool _updateInFlight = false;
-  bool _pendingUpdateRequest = false;
   DateTime? _lastPointerSendTime;
 
   int _remoteWidth = 1024;
@@ -164,6 +180,18 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
               _remoteWidth = update.frameBufferWidth;
               _remoteHeight = update.frameBufferHeight;
 
+              // Flush any pointer/key events that arrived before the send
+              // port was known, so the first tap is never lost.
+              if (_pendingPointerEvents.isNotEmpty) {
+                final pending = List<RemoteFrameBufferIsolateSendMessage>.from(
+                  _pendingPointerEvents,
+                );
+                _pendingPointerEvents.clear();
+                for (final msg in pending) {
+                  update.sendPort.send(msg);
+                }
+              }
+
               final requiredBytes = update.frameBufferHeight * update.frameBufferWidth * 4;
               if (_frameBuffer.isNone() || _frameBuffer.toNullable()?.lengthInBytes != requiredBytes) {
                 _frameBuffer = some(
@@ -182,33 +210,84 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
                   for (final rectangle in update.update.rectangles) {
                     rectangle.encodingType.when(
                       copyRect: () {
+                        // CopyRect copies a region of the SAME framebuffer.
+                        // Source and destination regions CAN overlap and
+                        // Uint32List.setRange is NOT memmove-safe for
+                        // overlapping ranges (it corrupts pixels). Copy via a
+                        // temporary buffer so the result is always correct.
                         final int sourceX = rectangle.byteData.getUint16(0);
                         final int sourceY = rectangle.byteData.getUint16(2);
-                        for (int y = 0; y < rectangle.height; y++) {
-                          final int destOffset = (rectangle.y + y) * fbWidth + rectangle.x;
-                          final int srcOffset = (sourceY + y) * fbWidth + sourceX;
-                          if (destOffset + rectangle.width <= fbU32.length &&
-                              srcOffset + rectangle.width <= fbU32.length) {
-                            fbU32.setRange(destOffset, destOffset + rectangle.width, fbU32, srcOffset);
-                          }
+
+                        final int safeSourceX = sourceX.clamp(0, fbWidth - 1);
+                        final int safeSourceY =
+                            sourceY.clamp(0, update.frameBufferHeight - 1);
+                        final int safeWidth = rectangle.width
+                            .clamp(1, fbWidth - safeSourceX)
+                            .clamp(1, fbWidth - rectangle.x);
+                        final int safeHeight = rectangle.height.clamp(
+                          1,
+                          update.frameBufferHeight - safeSourceY,
+                        );
+                        if (safeWidth <= 0 || safeHeight <= 0) return;
+
+                        final temp = Uint32List(safeWidth * safeHeight);
+                        for (int row = 0; row < safeHeight; row++) {
+                          final srcOffset = (safeSourceY + row) * fbWidth + safeSourceX;
+                          if (srcOffset + safeWidth > fbU32.length) break;
+                          temp.setRange(
+                            row * safeWidth,
+                            (row + 1) * safeWidth,
+                            fbU32,
+                            srcOffset,
+                          );
+                        }
+                        for (int row = 0; row < safeHeight; row++) {
+                          final destOffset = (rectangle.y + row) * fbWidth + rectangle.x;
+                          if (destOffset + safeWidth > fbU32.length) break;
+                          fbU32.setRange(
+                            destOffset,
+                            destOffset + safeWidth,
+                            temp,
+                            row * safeWidth,
+                          );
                         }
                       },
                       raw: () {
-                        final Uint32List rectU32 = rectangle.byteData.buffer.asUint32List(
+                        // The rectangle payload comes straight off the socket and
+                        // its byte offset is NOT guaranteed to be 4-byte
+                        // aligned, so `asUint32List(offsetInBytes)` can throw
+                        // RangeError and kill the whole frame. Read it as bytes
+                        // (alignment-safe) and copy in 4-byte groups.
+                        final int rectPixels = rectangle.width * rectangle.height;
+                        final Uint8List sourceBytes =
+                            rectangle.byteData.buffer.asUint8List(
                           rectangle.byteData.offsetInBytes,
-                          rectangle.width * rectangle.height,
+                          rectPixels * 4,
                         );
-                        // Fast path: bulk copy full framebuffer in a single C memmove
-                        if (rectangle.x == 0 && rectangle.y == 0 && rectangle.width == fbWidth && rectU32.length == fbU32.length) {
-                          fbU32.setRange(0, fbU32.length, rectU32);
+
+                        if (rectangle.x == 0 &&
+                            rectangle.y == 0 &&
+                            rectangle.width == fbWidth &&
+                            rectPixels == fbU32.length) {
+                          fbU32.setRange(0, fbU32.length, sourceBytes.buffer.asUint32List(
+                            sourceBytes.offsetInBytes,
+                            rectPixels,
+                          ));
                         } else {
                           for (int y = 0; y < rectangle.height; y++) {
-                            final int destOffset = (rectangle.y + y) * fbWidth + rectangle.x;
+                            final int destOffset =
+                                (rectangle.y + y) * fbWidth + rectangle.x;
                             final int srcOffset = y * rectangle.width;
-                            if (destOffset + rectangle.width <= fbU32.length &&
-                                srcOffset + rectangle.width <= rectU32.length) {
-                              fbU32.setRange(destOffset, destOffset + rectangle.width, rectU32, srcOffset);
-                            }
+                            if (destOffset + rectangle.width > fbU32.length) break;
+                            if (srcOffset + rectangle.width > rectPixels) break;
+                            fbU32.setRange(
+                              destOffset,
+                              destOffset + rectangle.width,
+                              sourceBytes.buffer.asUint32List(
+                                sourceBytes.offsetInBytes + srcOffset * 4,
+                                rectangle.width,
+                              ),
+                            );
                           }
                         }
                       },
@@ -225,18 +304,25 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
       }),
     );
 
-    _isolate = some(
-      await Isolate.spawn(
-        startRemoteFrameBufferClient,
-        RemoteFrameBufferIsolateInitMessage(
-          hostName: widget.hostName,
-          password: optionOf(widget.password),
-          port: widget.port,
-          sendPort: receivePort.sendPort,
-        ),
-        onError: receivePort.sendPort,
+    final spawned = await Isolate.spawn(
+      startRemoteFrameBufferClient,
+      RemoteFrameBufferIsolateInitMessage(
+        hostName: widget.hostName,
+        password: optionOf(widget.password),
+        port: widget.port,
+        sendPort: receivePort.sendPort,
       ),
+      onError: receivePort.sendPort,
     );
+
+    // The widget may have been disposed while the isolate was spawning.
+    // Killing the isolate here prevents a leaked RFB client that keeps the
+    // connection (and its timers) alive forever.
+    if (!mounted) {
+      spawned.kill(priority: Isolate.immediate);
+      return;
+    }
+    _isolate = some(spawned);
 
     // Watchdog heartbeat: if idle for >500ms and no update in-flight, ping server gently
     _watchdogTimer?.cancel();
@@ -259,13 +345,16 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     });
   }
 
+  /// Asks the RFB isolate for the next frame.
+  ///
+  /// The previous implementation used an `_updateInFlight` gate that could
+  /// latch permanently (the flag was only cleared when a frame arrived, and a
+  /// dropped/never-arriving frame left it stuck) → the desktop froze on a
+  /// single static image. The RFB protocol allows only one outstanding
+  /// update request, so the request is issued once per received frame.
   void _requestFrameUpdate({bool force = false}) {
-    if (_updateInFlight && !force) {
-      _pendingUpdateRequest = true;
-      return;
-    }
+    if (_updateInFlight && !force) return;
     _updateInFlight = true;
-    _pendingUpdateRequest = false;
     _isolateSendPort.match(
       () {},
       (sendPort) => sendPort.send(
@@ -283,14 +372,18 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _isDecoding = true;
     _needsDecode = false;
 
-    // Reuse pre-allocated decode buffer to avoid 8MB GC allocation per frame
-    if (_decodeBuffer == null || _decodeBuffer!.lengthInBytes != frameBuffer.lengthInBytes) {
-      _decodeBuffer = Uint8List(frameBuffer.lengthInBytes);
-    }
-    _decodeBuffer!.setRange(0, frameBuffer.lengthInBytes, frameBuffer.buffer.asUint8List());
+    // Copy into a private buffer: `decodeImageFromPixels` is ASYNC and reads
+    // the buffer later. Reusing one shared buffer produced torn/half-updated
+    // frames (the previous frame's pixels blended with the new ones).
+    final Uint8List decodeSource = Uint8List.fromList(
+      frameBuffer.buffer.asUint8List(
+        frameBuffer.offsetInBytes,
+        frameBuffer.lengthInBytes,
+      ),
+    );
 
     ui.decodeImageFromPixels(
-      _decodeBuffer!,
+      decodeSource,
       width,
       height,
       ui.PixelFormat.bgra8888,
@@ -306,10 +399,9 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         }
         _isDecoding = false;
 
-        // Clean self-clocked stream: request next frame once previous is displayed
-        if (_pendingUpdateRequest || mounted) {
-          _requestFrameUpdate();
-        }
+        // Self-clocked stream: always ask for the next frame so the desktop
+        // keeps updating even when a previous decode was dropped.
+        _requestFrameUpdate();
 
         if (_needsDecode && mounted) {
           _triggerFrameDecode(frameBuffer, width, height);
@@ -325,11 +417,15 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _watchdogTimer?.cancel();
     _longPressTimer?.cancel();
     _touchRippleTimer?.cancel();
+    for (final timer in _pendingTimers) {
+      timer.cancel();
+    }
+    _pendingTimers.clear();
+    _pendingPointerEvents.clear();
     _currentImage?.dispose();
     _currentImage = null;
     _frameBuffer = none();
     _updateInFlight = false;
-    _pendingUpdateRequest = false;
   }
 
   @override
@@ -378,22 +474,25 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     bool button5Down = false,
   }) {
     _requestFrameUpdate();
+    final message = RemoteFrameBufferIsolateSendMessage.pointerEvent(
+      button1Down: button1Down,
+      button2Down: button2Down,
+      button3Down: button3Down,
+      button4Down: button4Down,
+      button5Down: button5Down,
+      button6Down: false,
+      button7Down: false,
+      button8Down: false,
+      x: x.clamp(0, _remoteWidth - 1),
+      y: y.clamp(0, _remoteHeight - 1),
+    );
     _isolateSendPort.match(
-      () {},
-      (sendPort) => sendPort.send(
-        RemoteFrameBufferIsolateSendMessage.pointerEvent(
-          button1Down: button1Down,
-          button2Down: button2Down,
-          button3Down: button3Down,
-          button4Down: button4Down,
-          button5Down: button5Down,
-          button6Down: false,
-          button7Down: false,
-          button8Down: false,
-          x: x.clamp(0, _remoteWidth - 1),
-          y: y.clamp(0, _remoteHeight - 1),
-        ),
-      ),
+      () {
+        // The isolate's send port is only known once the first frame arrives.
+        // Buffer the event so early taps/clicks are not silently dropped.
+        _pendingPointerEvents.add(message);
+      },
+      (sendPort) => sendPort.send(message),
     );
   }
 
@@ -427,7 +526,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
     if (rightClick) {
       sendPointer(x: px, y: py, button3Down: true);
-      Future.delayed(const Duration(milliseconds: 60), () {
+      _delayed(const Duration(milliseconds: 60), () {
         sendPointer(x: px, y: py, button3Down: false);
         if (mounted) setState(() => _isClicking = false);
       });
@@ -436,27 +535,36 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
     if (middleClick) {
       sendPointer(x: px, y: py, button2Down: true);
-      Future.delayed(const Duration(milliseconds: 60), () {
+      _delayed(const Duration(milliseconds: 60), () {
         sendPointer(x: px, y: py, button2Down: false);
         if (mounted) setState(() => _isClicking = false);
       });
       return;
     }
 
-    sendPointer(x: px, y: py, button1Down: true);
-    Future.delayed(const Duration(milliseconds: 60), () {
-      sendPointer(x: px, y: py, button1Down: false);
-      if (mounted) setState(() => _isClicking = false);
-      if (doubleClick) {
-        Future.delayed(const Duration(milliseconds: 80), () {
+    // A double click is exactly TWO press/release pairs. The previous code
+    // emitted a full click and THEN two more transitions, which the server
+    // saw as a triple click (opened menus / selected text unexpectedly).
+    if (doubleClick) {
+      sendPointer(x: px, y: py, button1Down: true);
+      _delayed(const Duration(milliseconds: 40), () {
+        sendPointer(x: px, y: py, button1Down: false);
+        _delayed(const Duration(milliseconds: 40), () {
           if (mounted) setState(() => _isClicking = true);
           sendPointer(x: px, y: py, button1Down: true);
-          Future.delayed(const Duration(milliseconds: 60), () {
+          _delayed(const Duration(milliseconds: 40), () {
             sendPointer(x: px, y: py, button1Down: false);
             if (mounted) setState(() => _isClicking = false);
           });
         });
-      }
+      });
+      return;
+    }
+
+    sendPointer(x: px, y: py, button1Down: true);
+    _delayed(const Duration(milliseconds: 60), () {
+      sendPointer(x: px, y: py, button1Down: false);
+      if (mounted) setState(() => _isClicking = false);
     });
   }
 
@@ -467,12 +575,12 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
     _requestFrameUpdate();
     if (up) {
       sendPointer(x: px, y: py, button4Down: true);
-      Future.delayed(const Duration(milliseconds: 30), () {
+      _delayed(const Duration(milliseconds: 30), () {
         sendPointer(x: px, y: py, button4Down: false);
       });
     } else {
       sendPointer(x: px, y: py, button5Down: true);
-      Future.delayed(const Duration(milliseconds: 30), () {
+      _delayed(const Duration(milliseconds: 30), () {
         sendPointer(x: px, y: py, button5Down: false);
       });
     }
@@ -480,21 +588,22 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
   void sendKey({required bool down, required int key}) {
     _requestFrameUpdate();
+    final message = RemoteFrameBufferIsolateSendMessage.keyEvent(
+      down: down,
+      key: key,
+    );
     _isolateSendPort.match(
-      () {},
-      (sendPort) => sendPort.send(
-        RemoteFrameBufferIsolateSendMessage.keyEvent(
-          down: down,
-          key: key,
-        ),
-      ),
+      () {
+        _pendingPointerEvents.add(message);
+      },
+      (sendPort) => sendPort.send(message),
     );
   }
 
   void sendLogicalKey(LogicalKeyboardKey key) {
     final xKey = key.asXWindowSystemKey();
     sendKey(down: true, key: xKey);
-    Future.delayed(const Duration(milliseconds: 30), () {
+    _delayed(const Duration(milliseconds: 30), () {
       sendKey(down: false, key: xKey);
     });
   }
@@ -598,7 +707,7 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
           }
         });
       }
-    } else if (_activePointers.length >= 2) {
+    } else if (_activePointers.length == 2) {
       _longPressTimer?.cancel();
       _twoFingerDownTime = DateTime.now();
       _twoFingerDownPos = event.localPosition;
@@ -739,7 +848,20 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
         final elapsed = DateTime.now().difference(_twoFingerDownTime!).inMilliseconds;
         if (elapsed < 300) {
           HapticFeedback.mediumImpact();
-          sendClick(rightClick: true);
+          // Right-click at the LAST KNOWN pointer position, not at the stale
+          // cursor position (which was mid-drag from the first finger).
+          final remotePos = _toRemoteCoords(
+            _twoFingerDownPos ?? Offset.zero,
+            canvasSize,
+            viewportSize,
+          );
+          if (remotePos != null) {
+            sendClick(
+              atX: remotePos.dx.toInt(),
+              atY: remotePos.dy.toInt(),
+              rightClick: true,
+            );
+          }
         }
       }
     }
@@ -749,6 +871,12 @@ class VncViewerCanvasState extends State<VncViewerCanvas> {
 
   void _handlePointerCancel(PointerCancelEvent event) {
     _longPressTimer?.cancel();
+    // Release any button the remote still thinks is held, otherwise the mouse
+    // stays stuck down and every later action behaves like a drag.
+    if (_isSingleFingerDragging || _isClicking) {
+      sendPointer(x: _cursorX.toInt(), y: _cursorY.toInt(), button1Down: false);
+      if (mounted) setState(() => _isClicking = false);
+    }
     _isSingleFingerDragging = false;
     _activePointers.remove(event.pointer);
   }

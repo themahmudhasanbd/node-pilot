@@ -31,6 +31,10 @@ class TerminalTabItem {
   final TerminalController controller;
   FocusNode focusNode;
   ScrollController scrollController;
+
+  /// Key of the live `TerminalView` so we can read its real cell metrics.
+  final GlobalKey<TerminalViewState> terminalViewKey = GlobalKey<TerminalViewState>();
+
   SSHSession? session;
   StreamSubscription<String>? outSub;
   StreamSubscription<String>? errSub;
@@ -239,6 +243,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           tabItem.session?.write(utf8.encode('\x1b$data'));
           if (mounted) setState(() => _altActive = false);
           return;
+        }
+        if (_shiftActive && data.length == 1) {
+          // The SHIFT toggle was pure decoration: it never reached the wire.
+          // Emit the shifted variant of the character.
+          final shifted = _shiftedChar(data);
+          if (shifted != null) {
+            tabItem.session?.write(utf8.encode(shifted));
+            if (mounted) setState(() => _shiftActive = false);
+            return;
+          }
         }
         tabItem.session?.write(utf8.encode(data));
       },
@@ -623,6 +637,18 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     if (_altActive) {
       tab.session?.write(utf8.encode('\x1b$data'));
       setState(() => _altActive = false);
+    } else if (_ctrlActive && data.length == 1) {
+      _sendCtrlToTab(tab, data);
+      setState(() => _ctrlActive = false);
+    } else if (_shiftActive && data.length == 1) {
+      // SHIFT was a dead toggle in the terminal accessory bar too.
+      final shifted = _shiftedChar(data);
+      if (shifted != null) {
+        tab.session?.write(utf8.encode(shifted));
+        setState(() => _shiftActive = false);
+        return;
+      }
+      tab.session?.write(utf8.encode(data));
     } else {
       tab.session?.write(utf8.encode(data));
     }
@@ -633,8 +659,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   void _sendCtrlToTab(TerminalTabItem tab, String ch) {
     if (tab.session == null) return;
-    final code = ch.toUpperCase().codeUnitAt(0) - 64;
-    if (code >= 1 && code <= 26) {
+    if (ch.isEmpty) return;
+    final code = _ctrlKeyCode(ch);
+    if (code != null) {
       tab.session?.write(Uint8List.fromList([code]));
     } else {
       tab.session?.write(utf8.encode(ch));
@@ -644,11 +671,57 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     }
   }
 
+  /// Maps a character to its ASCII control code (Ctrl+A -> 0x01).
+  ///
+  /// Returns `null` when the character has no control-code representation
+  /// (digits, punctuation, whitespace) so the caller can fall back to sending
+  /// the literal character instead of a bogus/out-of-range byte.
+  static int? _ctrlKeyCode(String ch) {
+    if (ch.length != 1) return null;
+    // Ctrl+@ .. Ctrl+_  =>  0x00 .. 0x1F
+    final upper = ch.toUpperCase().codeUnitAt(0);
+    if (upper >= 0x40 && upper <= 0x5F) {
+      return upper - 0x40;
+    }
+    // Ctrl+Space => 0x00
+    if (ch == ' ') return 0x00;
+    return null;
+  }
+
+  /// Maps a character to its US-keyboard SHIFT variant.
+  /// Returns `null` when the character has no shifted form.
+  static String? _shiftedChar(String ch) {
+    if (ch.length != 1) return null;
+    const shifted = {
+      '1': '!', '2': '@', '3': '#', '4': r'$', '5': '%', '6': '^', '7': '&',
+      '8': '*', '9': '(', '0': ')', '-': '_', '=': '+', '[': '{', ']': '}',
+      '\\': '|', ';': ':', "'": '"', ',': '<', '.': '>', '/': '?', '`': '~',
+    };
+    final upper = ch.toUpperCase();
+    if (upper != ch) return upper;
+    return shifted[ch];
+  }
+
   void _sendCtrl(String ch) {
     final tab = _activeTab;
     if (tab != null) {
       _sendCtrlToTab(tab, ch);
     }
+  }
+
+  /// Font size changes the cell grid of EVERY mounted terminal, so every
+  /// live SSH PTY must be re-sized — not only the visible one. Otherwise the
+  /// background tabs keep a stale cols/rows and their output renders garbled
+  /// when you switch back to them.
+  void _resizeAllTabPtys() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final tab in _tabs) {
+        final session = tab.session;
+        if (session == null) continue;
+        if (tab.terminal.viewWidth <= 10) continue;
+        session.resizeTerminal(tab.terminal.viewWidth, tab.terminal.viewHeight);
+      }
+    });
   }
 
   Future<void> _showClipboardInspector() async {
@@ -1280,7 +1353,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
-    if (!hasLocal || tab.terminal.isUsingAltBuffer || tab.terminal.mouseMode != MouseMode.none) {
+    // NOTE: do NOT gate on `mouseMode != MouseMode.none`. The app always runs
+    // inside tmux with `set -g mouse on`, so mouseMode is ALWAYS active and
+    // that check made local scrollback unreachable.
+    if (!hasLocal || tab.terminal.isUsingAltBuffer) {
       final handled = tab.terminal.mouseInput(
         TerminalMouseButton.wheelUp,
         TerminalMouseButtonState.down,
@@ -1304,7 +1380,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
-    if (!hasLocal || tab.terminal.isUsingAltBuffer || tab.terminal.mouseMode != MouseMode.none) {
+    if (!hasLocal || tab.terminal.isUsingAltBuffer) {
       final handled = tab.terminal.mouseInput(
         TerminalMouseButton.wheelDown,
         TerminalMouseButtonState.down,
@@ -1439,7 +1515,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                             const Icon(Icons.circle, size: 6, color: Color(0xFF10B981)),
                             const SizedBox(width: 4),
                             Text(
-                              'TAB ${_activeTabIndex + 1}/${_tabs.length}',
+                              _tabs.isEmpty
+                                  ? 'TAB 0/0'
+                                  : 'TAB ${_activeTabIndex + 1}/${_tabs.length}',
                               style: const TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w700,
@@ -1460,11 +1538,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                         onPressed: () {
                           if (_fontSize > 9) {
                             setState(() => _fontSize = (_fontSize - 1).clamp(9.0, 24.0));
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (_activeTab?.session != null && _activeTab!.terminal.viewWidth > 10) {
-                                _activeTab!.session?.resizeTerminal(_activeTab!.terminal.viewWidth, _activeTab!.terminal.viewHeight);
-                              }
-                            });
+                            _resizeAllTabPtys();
                           }
                         },
                       ),
@@ -1485,11 +1559,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
                         onPressed: () {
                           if (_fontSize < 24) {
                             setState(() => _fontSize = (_fontSize + 1).clamp(9.0, 24.0));
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (_activeTab?.session != null && _activeTab!.terminal.viewWidth > 10) {
-                                _activeTab!.session?.resizeTerminal(_activeTab!.terminal.viewWidth, _activeTab!.terminal.viewHeight);
-                              }
-                            });
+                            _resizeAllTabPtys();
                           }
                         },
                       ),
@@ -1699,8 +1769,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           onToggleShift: () => setState(() => _shiftActive = !_shiftActive),
           onSendText: (txt) => _sendSpecial(txt),
           onSendSpecial: (spec) => _sendSpecial(spec),
-          onSendCtrl: (ch) => _sendCtrl(ch),
-          onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
+          onSendCtrl: (ch) => _sendCtrl(ch),          onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
           onPaste: _showClipboardInspector,
           onToggleKeyboard: _toggleSoftKeyboard,
           selectModeActive: _selectModeActive,
@@ -1817,6 +1886,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // Direct native scrollable TerminalView with scrollController and gesture wrapper
     final terminalWidget = TerminalView(
       tab.terminal,
+      key: tab.terminalViewKey,
       controller: tab.controller,
       scrollController: tab.scrollController,
       autofocus: false,
@@ -1933,11 +2003,34 @@ class _TerminalScrollGestureWrapperState
     });
   }
 
+  /// Real rendered cell metrics of the terminal viewport.
+  ///
+  /// The previous implementation estimated the cell box from the font size
+  /// (`fontSize * 1.25`), which does NOT match how xterm lays out cells
+  /// (see xterm `RenderTerminal.cellSize`). That mismatch made long-press word
+  /// selection pick the wrong word / wrong line.
+  Size? get _cellSize {
+    final state = widget.tab.terminalViewKey.currentState;
+    if (state == null) return null;
+    try {
+      return state.renderTerminal.cellSize;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  double get _lineHeight {
+    final cell = _cellSize;
+    if (cell != null && cell.height > 0) return cell.height;
+    return widget.fontSize * 1.25;
+  }
+
   CellOffset _cellFromLocalOffset(Offset localPos) {
     const padLeft = 2.0;
     const padTop = 4.0;
-    final charWidth = _getCharWidth(widget.fontSize);
-    final lineHeight = widget.fontSize * 1.25;
+    final cell = _cellSize;
+    final charWidth = cell != null && cell.width > 0 ? cell.width : _getCharWidth(widget.fontSize);
+    final lineHeight = _lineHeight;
     final scrollY = widget.tab.scrollController.hasClients
         ? widget.tab.scrollController.offset
         : 0.0;
@@ -1952,6 +2045,30 @@ class _TerminalScrollGestureWrapperState
     final row = (y / lineHeight).floor().clamp(0, maxRow);
 
     return CellOffset(col, row);
+  }
+
+  /// Forward a wheel gesture to the remote application (tmux copy-mode,
+  /// vim, htop, less ...). Those apps own their own viewport, so a local
+  /// scroll would be invisible.
+  void _forwardWheelToRemote(double deltaY, double lineHeight, Offset localPos) {
+    _accumulatedDelta += deltaY;
+    final lines = (_accumulatedDelta / lineHeight).toInt();
+    if (lines == 0) return;
+    _accumulatedDelta -= (lines * lineHeight);
+
+    // Dragging the content UP (negative deltaY) must scroll BACK in history.
+    final up = lines < 0;
+    final cell = _cellFromLocalOffset(localPos);
+    for (int i = 0; i < lines.abs(); i++) {
+      final handled = widget.tab.terminal.mouseInput(
+        up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
+        TerminalMouseButtonState.down,
+        cell,
+      );
+      if (!handled) {
+        widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
+      }
+    }
   }
 
   @override
@@ -2007,7 +2124,9 @@ class _TerminalScrollGestureWrapperState
       );
     }
     if (widget.tab.terminal.isUsingAltBuffer) {
-      widget.tab.session?.write(utf8.encode('q'));
+      // Alt-buffer apps (vim/htop/less) own their own viewport. Exit copy-mode
+      // instead of sending a literal 'q' which would QUIT the remote app.
+      widget.tab.session?.write(utf8.encode('\x1b[3~'));
     }
   }
 
@@ -2073,7 +2192,6 @@ class _TerminalScrollGestureWrapperState
           onPointerDown: (event) {
             _pointerDownPos = event.localPosition;
             _longPressTimer?.cancel();
-
             if (widget.selectModeActive) {
               _selectStartCell = _cellFromLocalOffset(event.localPosition);
               _selectCurrentCell = _selectStartCell;
@@ -2134,41 +2252,26 @@ class _TerminalScrollGestureWrapperState
             final deltaY = event.localDelta.dy;
             if (deltaY.abs() < 0.2) return;
 
-            final lineHeight = widget.fontSize * 1.25;
+            final lineHeight = _lineHeight;
             final isAlt = widget.tab.terminal.isUsingAltBuffer;
             final hasLocal = widget.tab.scrollController.hasClients &&
                 widget.tab.scrollController.position.maxScrollExtent > 0;
-            final isMouseTracking = widget.tab.terminal.mouseMode != MouseMode.none || isAlt;
 
-            if (isMouseTracking || !hasLocal) {
-              // Mouse tracking (tmux, vim, less, htop) or full-screen session with zero local lines
-              _accumulatedDelta += deltaY;
-              final lines = (_accumulatedDelta / lineHeight).toInt();
-              if (lines != 0) {
-                _accumulatedDelta -= (lines * lineHeight);
-                final up = lines > 0;
-                final cell = _cellFromLocalOffset(event.localPosition);
-                for (int i = 0; i < lines.abs(); i++) {
-                  final handled = widget.tab.terminal.mouseInput(
-                    up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
-                    TerminalMouseButtonState.down,
-                    cell,
-                  );
-                  if (!handled) {
-                    widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
-                  }
-                }
-              }
-            } else {
-              // Normal terminal scrollback buffer
-              final pos = widget.tab.scrollController.position;
-              final newOffset = (pos.pixels - deltaY).clamp(
-                pos.minScrollExtent,
-                pos.maxScrollExtent,
-              );
-              if (newOffset != pos.pixels) {
-                widget.tab.scrollController.jumpTo(newOffset);
-              }
+            // Alt-buffer apps (vim/htop/less) own their own viewport: forward the
+            // wheel to the remote app so it can scroll its own screen.
+            if (isAlt) {
+              _forwardWheelToRemote(deltaY, lineHeight, event.localPosition);
+              return;
+            }
+
+            // Normal buffer: the local xterm buffer holds the scrollback.
+            // xterm's own Scrollable already handles drag-scrolling, so we must
+            // NOT drive the same ScrollController here (double handling made
+            // scrolling fight itself and appear dead). Only forward to the
+            // remote when there is genuinely no local scrollback to show.
+            if (!hasLocal) {
+              _forwardWheelToRemote(deltaY, lineHeight, event.localPosition);
+              return;
             }
           },
           onPointerUp: (_) {
@@ -2383,21 +2486,24 @@ class _TerminalScrollGestureWrapperState
             onVerticalDragUpdate: (details) {
               final dy = details.delta.dy;
               if (dy.abs() < 1) return;
-              final up = dy < 0; // drag up -> scroll down, drag down -> scroll up
+              // Drag up  -> scroll BACK in history (wheel up)
+              // Drag down -> scroll FORWARD          (wheel down)
+              final up = dy < 0;
               final hasLocal = widget.tab.scrollController.hasClients &&
                   widget.tab.scrollController.position.maxScrollExtent > 0;
-              final isMouseTracking = widget.tab.terminal.mouseMode != MouseMode.none || widget.tab.terminal.isUsingAltBuffer;
+              final isAlt = widget.tab.terminal.isUsingAltBuffer;
 
-              if (isMouseTracking || !hasLocal) {
+              if (isAlt || !hasLocal) {
+                // Alt-buffer app or tmux owns the scrollback: forward the wheel.
                 final cell = const CellOffset(0, 0);
                 for (int i = 0; i < (dy.abs() / 4).clamp(1, 4).toInt(); i++) {
                   final handled = widget.tab.terminal.mouseInput(
-                    up ? TerminalMouseButton.wheelDown : TerminalMouseButton.wheelUp,
+                    up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
                     TerminalMouseButtonState.down,
                     cell,
                   );
                   if (!handled) {
-                    widget.tab.session?.write(utf8.encode(up ? '\x1b[6~' : '\x1b[5~'));
+                    widget.tab.session?.write(utf8.encode(up ? '\x1b[5~' : '\x1b[6~'));
                   }
                 }
               } else {

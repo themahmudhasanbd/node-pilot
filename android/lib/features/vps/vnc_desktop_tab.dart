@@ -51,6 +51,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
   bool _toolbarMinimized = false;
   bool _controlsExpanded = false;
   bool _isLandscape = false;
+  bool _orientationLockedByUs = false;
 
   // Display & Interaction Settings
   VncInteractionMode _interactionMode = VncInteractionMode.touch;
@@ -179,12 +180,17 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
 
   @override
   void dispose() {
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
+    // Only release the orientation lock if THIS tab set it. Unlocking
+    // unconditionally changed the orientation of the whole app (including
+    // screens the user never rotated).
+    if (_orientationLockedByUs) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    }
     _tunnel?.close();
     _passwordController.dispose();
     _portController.dispose();
@@ -198,6 +204,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
       _isLandscape = !_isLandscape;
     });
     HapticFeedback.lightImpact();
+    _orientationLockedByUs = true;
     if (_isLandscape) {
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
@@ -288,18 +295,33 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
       _sendVncLogicalKey(LogicalKeyboardKey.pageDown);
     } else if (spec == '\x1b[3~') {
       _sendVncLogicalKey(LogicalKeyboardKey.delete);
+    } else if (spec == 'Escape') {
+      // The panel button used to pass the literal string 'Escape', which was
+      // typed character-by-character into the remote desktop.
+      _sendVncLogicalKey(LogicalKeyboardKey.escape);
     } else {
       _sendTextDirect(spec);
     }
   }
 
   void _sendCtrlCombo(String ch) {
+    if (ch.isEmpty) return;
     _canvasKey.currentState?.sendKey(down: true, key: 0xffe3); // Ctrl Left
-    final code = ch.toLowerCase().codeUnitAt(0);
+    // Use the X11 keysym of the character as typed. Lower-casing blindly
+    // dropped the Shift state, so "Ctrl+C" from the accessory bar could not
+    // produce a capital C (needed by some apps) and non-letters were broken.
+    final code = _keysymForRune(ch.runes.first) ?? ch.codeUnitAt(0);
+    final needsShift = code >= 0x41 && code <= 0x5A;
+    if (needsShift) {
+      _canvasKey.currentState?.sendKey(down: true, key: 0xffe1); // Shift Left
+    }
     _canvasKey.currentState?.sendKey(down: true, key: code);
 
     Future.delayed(const Duration(milliseconds: 40), () {
       _canvasKey.currentState?.sendKey(down: false, key: code);
+      if (needsShift) {
+        _canvasKey.currentState?.sendKey(down: false, key: 0xffe1);
+      }
       _canvasKey.currentState?.sendKey(down: false, key: 0xffe3);
     });
   }
@@ -342,14 +364,100 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     _sendVncLogicalKey(LogicalKeyboardKey.metaLeft);
   }
 
+  /// Sends plain text honouring the CTRL / ALT / SHIFT modifier toggles.
+  ///
+  /// Previously `onSendText` was routed straight into `_sendSpecialKey`,
+  /// which ignored every modifier — the CTRL/ALT/SHIFT buttons in the
+  /// accessory bar had no effect at all.
+  Future<void> _sendTextWithModifiers(String text) async {
+    if (text.isEmpty) return;
+
+    final ctrl = _ctrlActive;
+    final alt = _altActive;
+    final shift = _shiftActive;
+
+    if (ctrl || alt) {
+      if (text.length == 1) {
+        if (ctrl) {
+          _sendCtrlCombo(text);
+        } else {
+          // Alt+key on X11 is Alt_L + the character keysym.
+          _canvasKey.currentState?.sendKey(down: true, key: 0xffe9); // Alt_L
+          final code = _keysymForRune(text.runes.first) ?? text.codeUnitAt(0);
+          _canvasKey.currentState?.sendKey(down: true, key: code);
+          Future.delayed(const Duration(milliseconds: 40), () {
+            _canvasKey.currentState?.sendKey(down: false, key: code);
+            _canvasKey.currentState?.sendKey(down: false, key: 0xffe9);
+          });
+        }
+        if (mounted) {
+          setState(() {
+            _ctrlActive = false;
+            _altActive = false;
+          });
+        }
+        return;
+      }
+    }
+
+    if (shift && text.length == 1) {
+      final shifted = _shiftedChar(text);
+      if (shifted != null) {
+        await _sendTextDirect(shifted);
+        if (mounted) setState(() => _shiftActive = false);
+        return;
+      }
+    }
+
+    await _sendTextDirect(text);
+    if (mounted && shift) setState(() => _shiftActive = false);
+  }
+
+  /// US-keyboard SHIFT variant of a character, or null when there is none.
+  static String? _shiftedChar(String ch) {
+    if (ch.length != 1) return null;
+    const shifted = {
+      '1': '!', '2': '@', '3': '#', '4': r'$', '5': '%', '6': '^', '7': '&',
+      '8': '*', '9': '(', '0': ')', '-': '_', '=': '+', '[': '{', ']': '}',
+      '\\': '|', ';': ':', "'": '"', ',': '<', '.': '>', '/': '?', '`': '~',
+    };
+    final upper = ch.toUpperCase();
+    if (upper != ch) return upper;
+    return shifted[ch];
+  }
+
   Future<void> _sendTextDirect(String text) async {
     for (final char in text.runes) {
-      final code = String.fromCharCode(char).codeUnitAt(0);
-      _canvasKey.currentState?.sendKey(down: true, key: code);
-      await Future.delayed(const Duration(milliseconds: 15));
-      _canvasKey.currentState?.sendKey(down: false, key: code);
-      await Future.delayed(const Duration(milliseconds: 10));
+      final keysym = _keysymForRune(char);
+      if (keysym == null) continue;
+      _canvasKey.currentState?.sendKey(down: true, key: keysym);
+      await Future.delayed(const Duration(milliseconds: 12));
+      _canvasKey.currentState?.sendKey(down: false, key: keysym);
+      await Future.delayed(const Duration(milliseconds: 6));
     }
+  }
+
+  /// Maps a Unicode code point to an X11 keysym.
+  ///
+  /// The old code used the raw code unit, which is wrong for most printable
+  /// characters (e.g. 'A' must be keysym 0x41 = 65, but 'a' is 0x61 = 97
+  /// while 'A' as a raw code unit is also 65 — ok — however punctuation and
+  /// non-ASCII produced garbage). Non-Latin characters (Bangla etc.) have no
+  /// keysym, so they are injected through the remote clipboard instead.
+  static int? _keysymForRune(int rune) {
+    // Latin-1 / ASCII printable range maps 1:1 onto X11 keysyms.
+    if (rune >= 0x20 && rune <= 0x7E) {
+      return rune;
+    }
+    // Latin-1 supplement has dedicated keysyms (0xA0..0xFF).
+    if (rune >= 0xA0 && rune <= 0xFF) {
+      return rune;
+    }
+    // Unicode keysyms are encoded as 0x01000000 + code point.
+    if (rune >= 0x100 && rune <= 0x10FFFF) {
+      return 0x01000000 + rune;
+    }
+    return null;
   }
 
   // ────────────────── Dynamic Remote X11 Resolution Manager ──────────────────
@@ -379,7 +487,7 @@ class _VncDesktopTabState extends ConsumerState<VncDesktopTab>
     try {
       final ssh = ref.read(sshServiceProvider);
       final cmd = '''
-DISP=\$(ps -eo args | grep -E "(Xtigervnc|Xvnc)\\s+:[0-9]+" | grep -oE ":[0-9]+" | head -n 1)
+DISP=\$(ps -eo args | grep -oE "(Xtigervnc|Xvnc)[^ ]* :[0-9]+" | grep -oE ":[0-9]+" | head -n 1)
 [ -z "\$DISP" ] && DISP=":1"
 export DISPLAY="\$DISP"
 OUT=\$(xrandr 2>/dev/null | grep " connected" | awk '{print \$1}' | head -n 1)
@@ -395,17 +503,28 @@ else
         xrandr -s "\$MODENAME" 2>/dev/null || xrandr --output "\$OUT" --mode "\$MODENAME" 2>/dev/null
     fi
 fi
+# Report the ACTUAL current mode so the UI never claims success on failure.
+xrandr 2>/dev/null | grep " connected" | head -n 1 | awk '{print "CURRENT_MODE=" \$1}'
 ''';
-      await ssh.exec(widget.profile, cmd);
+      final result = await ssh.exec(widget.profile, cmd);
       await Future.delayed(const Duration(milliseconds: 600));
       _canvasKey.currentState?.resetZoom();
+
+      final applied = RegExp(r'CURRENT_MODE=(\S+)').firstMatch(result.stdout)?.group(1);
+      final isNowTarget = applied != null &&
+          (applied.contains('$w') && applied.contains('$h'));
       if (mounted) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Remote resolution updated to ${w}x$h (Zero Distortion)'),
-            backgroundColor: const Color(0xFF10B981),
-            duration: const Duration(seconds: 2),
+            content: Text(
+              isNowTarget
+                  ? 'Remote resolution updated to ${w}x$h (Zero Distortion)'
+                  : 'Resolution NOT applied. Remote reports: ${applied ?? 'unknown'}',
+            ),
+            backgroundColor:
+                isNowTarget ? const Color(0xFF10B981) : AppColors.danger,
+            duration: const Duration(seconds: 3),
           ),
         );
       }
@@ -634,11 +753,26 @@ fi
     try {
       final ssh = ref.read(sshServiceProvider);
       final b64 = base64Encode(utf8.encode(text));
-      await ssh.exec(
+      // The X display is NOT derivable from the VNC port (the app provisions
+      // isolated displays like :10+). Detect the running VNC server's display
+      // instead, otherwise the clipboard write silently went to a wrong/absent
+      // X server.
+      final result = await ssh.exec(
         widget.profile,
-        'export DISPLAY=:${_activePort - 5900}; echo "$b64" | base64 -d | (xclip -selection clipboard 2>/dev/null || xsel -b -i 2>/dev/null || cat > /dev/null)',
+        '''
+DISP=\$(ps -eo args | grep -oE "(Xtigervnc|Xvnc)[^ ]* :[0-9]+" | grep -oE ":[0-9]+" | head -n 1)
+[ -z "\$DISP" ] && DISP=":1"
+export DISPLAY="\$DISP"
+echo "\$(base64 -d <<< "$b64" | xclip -selection clipboard 2>/dev/null || base64 -d <<< "$b64" | xsel -b -i 2>/dev/null || echo FAIL)"
+''',
+        timeout: const Duration(seconds: 10),
       );
-    } catch (_) {}
+      if (result.stdout.contains('FAIL')) {
+        debugPrint('Remote clipboard sync failed: ${result.stderr}');
+      }
+    } catch (e) {
+      debugPrint('Remote clipboard sync error: $e');
+    }
   }
 
   // ────────────────── Display & Resolution Sheet ──────────────────
@@ -1400,8 +1534,15 @@ fi
                   onPanUpdate: (details) {
                     setState(() {
                       final mq = MediaQuery.of(context).size;
-                      final newX = (_floatingPos.dx + details.delta.dx).clamp(4.0, mq.width - 240.0);
-                      final newY = (_floatingPos.dy + details.delta.dy).clamp(4.0, mq.height - 100.0);
+                      // Clamp against the REAL visible width so the toolbar
+                      // can never be dragged off-screen (it was pushed past
+                      // the edge in landscape).
+                      final maxX = (mq.width - 250).clamp(4.0, mq.width);
+                      final maxY = (mq.height - 120).clamp(4.0, mq.height);
+                      final newX = (_floatingPos.dx + details.delta.dx)
+                          .clamp(4.0, maxX);
+                      final newY = (_floatingPos.dy + details.delta.dy)
+                          .clamp(4.0, maxY);
                       _floatingPos = Offset(newX, newY);
                     });
                   },
@@ -1650,7 +1791,7 @@ fi
               onToggleAlt: () => setState(() => _altActive = !_altActive),
               onToggleShift: () => setState(() => _shiftActive = !_shiftActive),
               onToggleFnRow: () => setState(() => _showFnRow = !_showFnRow),
-              onSendText: (txt) => _sendSpecialKey(txt),
+              onSendText: (txt) => _sendTextWithModifiers(txt),
               onSendSpecial: (spec) => _sendSpecialKey(spec),
               onSendCtrl: (ch) => _sendCtrlCombo(ch),
               onSendFunctionKey: (fNum) => _sendFunctionKey(fNum),
