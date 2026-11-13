@@ -884,6 +884,47 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final session = tab?.session;
     if (tab == null || session == null) return;
 
+    // PRIMARY PATH - drive tmux over a dedicated SSH exec, bypassing the
+    // PTY entirely. Device-independent: no gesture-arena fight with xterm's
+    // own Scrollable, no mouse-flag requirements. Verified live on tmux 3.2a
+    // (send-keys -X -N 5 scroll-up moved scroll_position 0 -> 5).
+    _tmuxExecScroll(direction, steps);
+
+    // FALLBACK PATH - also inject the SGR wheel into the PTY so scrolling
+    // still works when the exec channel is slow or busy.
+    _tmuxSgrScroll(direction, steps, tab, session);
+  }
+
+  int _tmuxExecScrollPending = 0;
+  Timer? _tmuxExecScrollTimer;
+
+  /// Drives the remote tmux scrollback over a direct SSH exec.
+  /// Fast swipes are coalesced (120ms debounce) into ONE exec.
+  void _tmuxExecScroll(String direction, int steps) {
+    _tmuxExecScrollPending += direction == 'up' ? steps : -steps;
+    _tmuxExecScrollTimer ??= Timer(const Duration(milliseconds: 120), () {
+      _tmuxExecScrollTimer = null;
+      final pending = _tmuxExecScrollPending;
+      _tmuxExecScrollPending = 0;
+      if (pending == 0) return;
+      final t = _activeTab;
+      if (t == null) return;
+      final dir = pending > 0 ? 'scroll-up' : 'scroll-down';
+      final amount = pending.abs().clamp(1, 200);
+      final sess = _tmuxSessionName(t);
+      ref
+          .read(sshServiceProvider)
+          .exec(
+            widget.profile,
+            'tmux copy-mode -t "$sess" 2>/dev/null; '
+            'tmux send-keys -t "$sess" -X -N $amount $dir 2>/dev/null',
+            timeout: const Duration(seconds: 6),
+          )
+          .then((_) {}, onError: (_) {});
+    });
+  }
+
+  void _tmuxSgrScroll(String direction, int steps, TerminalTabItem tab, dynamic session) {
     // The scrollbar thumb needs the total scrollable range; fetch the real
     // remote history size once (cached afterwards).
     if (direction == 'up' && _tmuxHistorySize == 0) {
