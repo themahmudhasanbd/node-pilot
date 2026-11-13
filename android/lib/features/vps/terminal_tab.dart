@@ -884,15 +884,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final session = tab?.session;
     if (tab == null || session == null) return;
 
-    // PRIMARY PATH - drive tmux over a dedicated SSH exec, bypassing the
+    // SINGLE PATH - drive tmux over a dedicated SSH exec, bypassing the
     // PTY entirely. Device-independent: no gesture-arena fight with xterm's
-    // own Scrollable, no mouse-flag requirements. Verified live on tmux 3.2a
-    // (send-keys -X -N 5 scroll-up moved scroll_position 0 -> 5).
+    // Scrollable, no mouse-flag requirements. Verified live on tmux 3.2a
+    // (copy-mode entry + send-keys -X -N 5 scroll-up: pos 0 -> 5).
+    //
+    // NOTE: the old SGR wheel injection into the PTY is intentionally GONE.
+    // When tmux's mouse binding does not consume the bytes (mouse off,
+    // version differences), the raw ESC[<64;..M sequence is typed into the
+    // shell as LITERAL GARBAGE — it visibly pollutes the prompt.
     _tmuxExecScroll(direction, steps);
-
-    // FALLBACK PATH - also inject the SGR wheel into the PTY so scrolling
-    // still works when the exec channel is slow or busy.
-    _tmuxSgrScroll(direction, steps, tab, session);
   }
 
   int _tmuxExecScrollPending = 0;
@@ -912,49 +913,30 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       final dir = pending > 0 ? 'scroll-up' : 'scroll-down';
       final amount = pending.abs().clamp(1, 200);
       final sess = _tmuxSessionName(t);
+      if (pending > 0 && _tmuxHistorySize == 0) {
+        _ensureTmuxHistorySize(t);
+      }
+      var cmd = 'tmux copy-mode -t "$sess" 2>/dev/null; '
+          'tmux send-keys -t "$sess" -X -N $amount $dir 2>/dev/null';
+      if (dir == 'scroll-up') {
+        _tmuxCopyMode = true;
+        _tmuxScrollPos += amount;
+      }
+      // Scrolling back down to the live prompt: exit copy-mode so the
+      // keyboard goes to the shell again (mirrors tmux's copy-mode -e).
+      if (dir == 'scroll-down') {
+        _tmuxScrollPos -= amount;
+        if (_tmuxScrollPos <= 0) {
+          _tmuxScrollPos = 0;
+          _tmuxCopyMode = false;
+          cmd += '; tmux send-keys -t "$sess" -X cancel 2>/dev/null';
+        }
+      }
       ref
           .read(sshServiceProvider)
-          .exec(
-            widget.profile,
-            'tmux copy-mode -t "$sess" 2>/dev/null; '
-            'tmux send-keys -t "$sess" -X -N $amount $dir 2>/dev/null',
-            timeout: const Duration(seconds: 6),
-          )
+          .exec(widget.profile, cmd, timeout: const Duration(seconds: 6))
           .then((_) {}, onError: (_) {});
     });
-  }
-
-  void _tmuxSgrScroll(String direction, int steps, TerminalTabItem tab, dynamic session) {
-    // The scrollbar thumb needs the total scrollable range; fetch the real
-    // remote history size once (cached afterwards).
-    if (direction == 'up' && _tmuxHistorySize == 0) {
-      _ensureTmuxHistorySize(tab);
-    }
-
-    final count = steps.clamp(1, 40);
-    final col = (tab.terminal.viewWidth > 0 ? tab.terminal.viewWidth : 80) ~/ 2;
-    final row = (tab.terminal.viewHeight > 0 ? tab.terminal.viewHeight : 24) ~/ 2;
-    final button = direction == 'up' ? 64 : 65;
-
-    final sb = StringBuffer();
-    for (var i = 0; i < count; i++) {
-      sb.write('\x1b[<$button;${col + 1};${row + 1}M');
-    }
-    session.write(utf8.encode(sb.toString()));
-
-    // Track the state so typed input can leave copy-mode first: tmux only
-    // leaves copy-mode by itself when the wheel reaches the bottom.
-    if (direction == 'up') {
-      _tmuxCopyMode = true;
-      _tmuxScrollPos += count * 5;
-    } else {
-      _tmuxScrollPos -= count * 5;
-      if (_tmuxScrollPos <= 0) {
-        _tmuxScrollPos = 0;
-        _tmuxCopyMode = false;
-      }
-    }
-    if (mounted) setState(() {});
   }
 
   /// Fetches and caches the remote tmux history size for the scrollbar.
