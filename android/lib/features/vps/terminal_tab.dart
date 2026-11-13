@@ -132,6 +132,24 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   bool _selectModeActive = false;
   double _fontSize = 13.0;
 
+  // ── tmux copy-mode tracking ────────────────────────────────────────────
+  //
+  // The shell always runs inside tmux and tmux owns the real scrollback, so
+  // scrolling means putting the pane into copy-mode. tmux's `copy-mode`
+  // COMMAND cannot do that for a pane which is not the current pane of an
+  // attached client (verified live: `pane_in_mode` stays 0), and
+  // `send-keys -X scroll-*` is a no-op without copy-mode — only the
+  // prefix+[ KEY sequence sent through the client (our SSH PTY) works.
+  //
+  // While the pane sits in copy-mode every keystroke is consumed by
+  // copy-mode instead of reaching the shell, so the keyboard looks dead.
+  // The app therefore tracks the state and leaves copy-mode as soon as the
+  // user types or scrolls back to the bottom — exactly what tmux's own
+  // `copy-mode -e` wheel binding does.
+  bool _tmuxCopyMode = false;
+  int _tmuxScrollPos = 0;
+  int _tmuxHistorySize = 0;
+
   TerminalTabItem? get _activeTab =>
       _tabs.isNotEmpty && _activeTabIndex < _tabs.length ? _tabs[_activeTabIndex] : null;
 
@@ -234,6 +252,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       maxLines: 5000,
       onOutput: (data) {
         if (tabItem.session == null) return;
+        // The pane may be sitting in tmux copy-mode (we put it there to
+        // scroll the history). Copy-mode swallows keystrokes, so leave it
+        // before forwarding anything to the shell.
+        if (data.isNotEmpty && _tmuxCopyMode) {
+          _leaveTmuxCopyMode(tabItem);
+        }
         if (_ctrlActive && data.length == 1) {
           _sendCtrlToTab(tabItem, data);
           if (mounted) setState(() => _ctrlActive = false);
@@ -633,6 +657,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   void _sendSpecial(String data) {
     final tab = _activeTab;
     if (tab == null || tab.session == null) return;
+    if (data.isNotEmpty && _tmuxCopyMode) _leaveTmuxCopyMode(tab);
 
     if (_altActive) {
       tab.session?.write(utf8.encode('\x1b$data'));
@@ -828,37 +853,97 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   /// `C-b` (prefix) + `[` enters copy-mode, then tmux's `scroll-up`
   /// command moves the viewport.
   ///
-  /// Two tmux 3.2 quirks were found by live reproduction:
-  ///   1. `tmux copy-mode` (the COMMAND) never initialises the scroll region,
-  ///      so `scroll-up` does nothing (`scroll_position` stays 0).
-  ///   2. `send-keys -X scroll-up` without the `-N` repeat count ALSO does
-  ///      nothing. tmux's own `WheelUpPane` binding uses
-  ///      `send-keys -X -N 5 scroll-up` — with `-N` it works (verified live:
-  ///      scroll_position 0 -> 5).
+  /// Scrolls the remote tmux history by [steps] wheel notches.
   ///
-  /// So: enter copy-mode via the key binding over the PTY, then issue
-  /// `scroll-up -N <steps>` over SSH.
+  /// The shell always runs inside tmux and tmux owns the real scrollback, so
+  /// the scroll has to be performed by tmux itself. This is done by injecting
+  /// the terminal's SGR mouse-wheel sequence into the SSH PTY:
+  ///
+  ///   wheel up   -> ESC [ < 64 ; x ; y M
+  ///   wheel down -> ESC [ < 65 ; x ; y M
+  ///
+  /// tmux (with `mouse on`, which the app sets) parses that and runs its own
+  /// bindings:
+  ///
+  ///   WheelUpPane             -> copy-mode -e
+  ///   copy-mode WheelUpPane   -> send-keys -X -N 5 scroll-up
+  ///   copy-mode WheelDownPane -> send-keys -X -N 5 scroll-down
+  ///
+  /// The `-e` flag makes tmux leave copy-mode again when the bottom of the
+  /// history is reached, so the pane returns to the live prompt by itself.
+  ///
+  /// This is race-free (everything travels through the client PTY, no extra
+  /// SSH channel) and reproduces the native tmux behaviour exactly. The
+  /// earlier approach — writing prefix+[ and then issuing
+  /// `send-keys -X scroll-*` over a separate SSH exec — was both racy (the
+  /// exec could arrive before copy-mode was active) and left the pane stuck
+  /// in copy-mode, which swallowed every keystroke and made the keyboard
+  /// look completely dead.
   void _runTmuxScroll(String direction, int steps) {
     final tab = _activeTab;
     final session = tab?.session;
     if (tab == null || session == null) return;
 
-    // STEP 1 — enter tmux copy-mode through the KEY binding (prefix + '[').
-    // The `copy-mode` COMMAND does NOT initialise the scroll region in
-    // tmux 3.2, so the scroll command that follows would be a no-op.
-    session.write(utf8.encode('\x02['));
+    // The scrollbar thumb needs the total scrollable range; fetch the real
+    // remote history size once (cached afterwards).
+    if (direction == 'up' && _tmuxHistorySize == 0) {
+      _ensureTmuxHistorySize(tab);
+    }
 
-    // STEP 2 — move the viewport. `-N <count>` is mandatory in tmux 3.2:
-    // without the repeat count `scroll-up` silently does nothing.
     final count = steps.clamp(1, 40);
-    final cmd = 'tmux -t "${_tmuxSessionName(tab)}" send-keys -X -N $count scroll-$direction 2>/dev/null; true';
+    final col = (tab.terminal.viewWidth > 0 ? tab.terminal.viewWidth : 80) ~/ 2;
+    final row = (tab.terminal.viewHeight > 0 ? tab.terminal.viewHeight : 24) ~/ 2;
+    final button = direction == 'up' ? 64 : 65;
+
+    final sb = StringBuffer();
+    for (var i = 0; i < count; i++) {
+      sb.write('\x1b[<$button;${col + 1};${row + 1}M');
+    }
+    session.write(utf8.encode(sb.toString()));
+
+    // Track the state so typed input can leave copy-mode first: tmux only
+    // leaves copy-mode by itself when the wheel reaches the bottom.
+    if (direction == 'up') {
+      _tmuxCopyMode = true;
+      _tmuxScrollPos += count * 5;
+    } else {
+      _tmuxScrollPos -= count * 5;
+      if (_tmuxScrollPos <= 0) {
+        _tmuxScrollPos = 0;
+        _tmuxCopyMode = false;
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Fetches and caches the remote tmux history size for the scrollbar.
+  Future<void> _ensureTmuxHistorySize(TerminalTabItem tab) async {
     try {
-      ref.read(sshServiceProvider).exec(
+      final res = await ref.read(sshServiceProvider).exec(
             widget.profile,
-            cmd,
-            timeout: const Duration(seconds: 6),
+            'tmux display-message -p -t "${_tmuxSessionName(tab)}" "#{history_size}"',
+            timeout: const Duration(seconds: 8),
           );
-    } catch (_) {}
+      final value = int.tryParse(res.stdout.trim());
+      if (value != null && value > 0 && mounted) {
+        setState(() => _tmuxHistorySize = value);
+      }
+    } catch (_) {
+      // Scrollbar falls back to a heuristic max; scrolling still works.
+    }
+  }
+
+  /// Leaves tmux copy-mode and returns the pane to the live shell prompt.
+  ///
+  /// Must be called before any user input is forwarded: while the pane is in
+  /// copy-mode the tmux client swallows every keystroke, so the keyboard
+  /// looks completely dead after scrolling.
+  void _leaveTmuxCopyMode(TerminalTabItem tab) {
+    if (!_tmuxCopyMode) return;
+    _tmuxCopyMode = false;
+    _tmuxScrollPos = 0;
+    tab.session?.write(utf8.encode('\x1b'));
+    if (mounted) setState(() {});
   }
 
   /// Jumps the remote tmux scrollback back to the bottom (live prompt).
@@ -866,7 +951,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null || tab.session == null) return;
     // ESC leaves copy-mode and returns to the live pane.
+    _tmuxCopyMode = false;
+    _tmuxScrollPos = 0;
     tab.session?.write(utf8.encode('\x1b'));
+    if (mounted) setState(() {});
   }
 
   /// Accumulates wheel deltas so a partial line still scrolls.
@@ -950,7 +1038,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   /// Normalised scroll position (0 = oldest, 1 = newest) for the scrollbar thumb.
   double get _scrollFraction {
     final tab = _activeTab;
-    if (tab == null || !tab.scrollController.hasClients) return 1;
+    if (tab == null) return 1;
+    if (_isTmuxSession) {
+      // Remote tmux scrollback: derive the thumb from the tracked remote
+      // scroll position (the local controller is always empty under tmux).
+      if (_tmuxScrollPos <= 0) return 1;
+      final max = _tmuxHistorySize > 0 ? _tmuxHistorySize : 200;
+      return (1 - _tmuxScrollPos / max).clamp(0.0, 1.0);
+    }
+    if (!tab.scrollController.hasClients) return 1;
     final pos = tab.scrollController.position;
     final range = pos.maxScrollExtent - pos.minScrollExtent;
     if (range <= 0) return 1;
@@ -2232,12 +2328,20 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       autofocus: false,
       focusNode: tab.focusNode,
       onTapUp: (details, cell) {
-        if (tab.focusNode.canRequestFocus) {
+        // Explicitly open the soft keyboard. Depending on xterm's internal
+        // tap handling alone left the keyboard closed on some devices.
+        final view = tab.terminalViewKey.currentState;
+        if (view != null) {
+          view.requestKeyboard();
+        } else if (tab.focusNode.canRequestFocus) {
           tab.focusNode.requestFocus();
         }
       },
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent) {
+          // Hardware keys bypass Terminal.onOutput, so they need the same
+          // copy-mode escape hatch.
+          if (_tmuxCopyMode) _leaveTmuxCopyMode(tab);
           if (event.logicalKey == LogicalKeyboardKey.enter ||
               event.logicalKey == LogicalKeyboardKey.numpadEnter) {
             tab.session?.write(utf8.encode('\r'));
@@ -2290,6 +2394,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       showScrollbar: _showScrollbar,
       buildScrollbar: (ctx) => _buildDraggableScrollbar(),
       onScrollToBottom: _scrollTmuxToBottom,
+      showBottomPill: _tmuxCopyMode,
       child: terminalWidget,
     );
   }
@@ -2306,6 +2411,7 @@ class _TerminalScrollGestureWrapper extends StatefulWidget {
     this.showScrollbar = false,
     this.buildScrollbar,
     this.onScrollToBottom,
+    this.showBottomPill = false,
   });
 
   final TerminalTabItem tab;
@@ -2333,6 +2439,7 @@ class _TerminalScrollGestureWrapper extends StatefulWidget {
 
   /// Jumps the remote tmux scrollback back to the bottom.
   final VoidCallback? onScrollToBottom;
+  final bool showBottomPill;
 
   @override
   State<_TerminalScrollGestureWrapper> createState() =>
@@ -2770,7 +2877,7 @@ class _TerminalScrollGestureWrapperState
           ),
 
         // Floating "Scroll to Bottom" indicator pill when scrolled back in history
-        if (_isScrolledUp)
+        if (widget.showBottomPill || _isScrolledUp)
           Positioned(
             right: 16,
             bottom: 16,
@@ -2849,6 +2956,12 @@ class _TerminalScrollGestureWrapperState
             ),
           ),
         ),
+
+        // ── Draggable scrollbar ──
+        // (built by the parent, which owns the SSH client and therefore the
+        // remote tmux history the thumb has to represent)
+        if (widget.showScrollbar && widget.buildScrollbar != null)
+          widget.buildScrollbar!(context),
       ],
     );
   }
