@@ -1,7 +1,7 @@
 name: node_pailot
 description: "Node Pailot — Manage your VPS servers from your pocket via SSH."
 publish_to: 'none'
-version: 0.3.1+21
+version: 0.3.2+22
 
 environment:
   sdk: ^3.13.4
