@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,7 +32,13 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this, initialIndex: widget.initialIndex);
+    // The VNC Desktop tab needs a local listening socket for the SSH tunnel —
+    // impossible in the browser, so the web build ships 3 tabs instead of 4.
+    _tabController = TabController(
+      length: kIsWeb ? 3 : 4,
+      vsync: this,
+      initialIndex: widget.initialIndex.clamp(0, kIsWeb ? 2 : 3),
+    );
     _doConnect();
   }
 
@@ -44,7 +51,7 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
         profile: widget.profile,
         onComplete: () {
           Navigator.pop(ctx);
-          _tabController.animateTo(2); // Switch to Desktop tab
+          if (!kIsWeb) _tabController.animateTo(2); // Switch to Desktop tab
         },
       ),
     );
@@ -233,11 +240,12 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
                 fontSize: 12.5,
                 fontFamily: 'PlusJakartaSans',
               ),
-              tabs: const [
-                Tab(icon: Icon(LucideIcons.gauge, size: 15), text: 'Stats'),
-                Tab(icon: Icon(LucideIcons.terminal, size: 15), text: 'Terminal'),
-                Tab(icon: Icon(LucideIcons.monitor, size: 15), text: 'Desktop'),
-                Tab(icon: Icon(LucideIcons.folder, size: 15), text: 'Files'),
+              tabs: [
+                const Tab(icon: Icon(LucideIcons.gauge, size: 15), text: 'Stats'),
+                const Tab(icon: Icon(LucideIcons.terminal, size: 15), text: 'Terminal'),
+                if (!kIsWeb)
+                  const Tab(icon: Icon(LucideIcons.monitor, size: 15), text: 'Desktop'),
+                const Tab(icon: Icon(LucideIcons.folder, size: 15), text: 'Files'),
               ],
             ),
           ),
@@ -249,7 +257,8 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
             children: [
               _ServerStatsTab(profile: widget.profile, onOpenWizard: _showSetupWizard),
               LiveTerminal(profile: widget.profile),
-              VncDesktopTab(profile: widget.profile, onOpenSetupWizard: _showSetupWizard),
+              if (!kIsWeb)
+                VncDesktopTab(profile: widget.profile, onOpenSetupWizard: _showSetupWizard),
               FileManagerTab(profile: widget.profile),
             ],
           ),

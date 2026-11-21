@@ -1,14 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
+import '../../data/download/app_download.dart';
 import '../../data/services/sftp_service.dart';
 
 enum FileSortBy { name, size, date }
@@ -534,39 +533,26 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
     await notif.showTransferNotification(
       id: transferId,
       title: '📥 Downloading ${e.name}',
-      message: 'Saving from ${widget.profile.name} to Android Downloads…',
+      message: 'Saving from ${widget.profile.name} …',
     );
 
-    File? partFile;
+    DownloadSink? sink;
     try {
-      // Save directly to the phone's public Download directory so user can open from Files app
-      Directory? targetDir;
-      try {
-        final extDir = Directory('/storage/emulated/0/Download');
-        if (await extDir.exists()) {
-          targetDir = extDir;
-        }
-      } catch (_) {}
-
-      targetDir ??= await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
-
-      // Stream to a .part file and rename on success: the file is never held
-      // in RAM (large downloads would OOM) and a failed transfer never leaves
-      // a corrupt file that looks complete.
-      final localFile = File('${targetDir.path}/${e.name}');
-      partFile = File('${localFile.path}.part');
+      // IO: streams to <Downloads>/<name>.part and renames on success (never
+      // buffers big files in RAM). Web: buffers in memory and hands the bytes
+      // to the browser's downloader.
+      sink = await DownloadSink.create(e.name);
 
       final bytes = await ref
           .read(sftpServiceProvider)
-          .downloadToFile(widget.profile, e.fullPath, partFile);
-
-      await partFile.rename(localFile.path);
-      partFile = null;
+          .downloadToSink(widget.profile, e.fullPath, sink);
+      final savedTo = await sink.complete();
+      sink = null;
 
       await notif.showTransferCompleteNotification(
         id: transferId,
         title: '✅ Download Complete • ${e.name}',
-        message: 'Saved to ${targetDir.path} (${_formatSize(bytes)})',
+        message: 'Saved (${_formatSize(bytes)})',
       );
 
       if (mounted) {
@@ -576,16 +562,16 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Saved to Downloads (${_formatSize(bytes)}): ${localFile.path}'),
+            content: Text('Saved (${_formatSize(bytes)}): $savedTo'),
             backgroundColor: AppColors.success,
             duration: const Duration(seconds: 4),
           ),
         );
       }
     } catch (err) {
-      // Clean up the partial file so no corrupt artifact stays behind.
+      // Discard partial data so no corrupt artifact stays behind.
       try {
-        await partFile?.delete();
+        await sink?.abort();
       } catch (_) {}
       await notif.cancelNotification(transferId);
       if (mounted) {

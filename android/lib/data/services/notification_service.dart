@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
@@ -20,6 +19,9 @@ class NotificationService {
   Future<void> init() async {
     if (_initialized) return;
 
+    // Notifications are Android/iOS/desktop-only — no web implementation.
+    if (kIsWeb) return;
+
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     const initSettings = InitializationSettings(android: androidSettings);
 
@@ -32,7 +34,7 @@ class NotificationService {
       );
 
       // Request notification permissions for Android 13+ (API 33+)
-      if (Platform.isAndroid) {
+      if (defaultTargetPlatform == TargetPlatform.android) {
         final androidImpl = _plugin.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
         await androidImpl?.requestNotificationsPermission();

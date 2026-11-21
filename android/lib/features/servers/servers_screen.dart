@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +6,7 @@ import 'package:uuid/uuid.dart' show Uuid;
 import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
+import '../../data/transport/net_probe.dart';
 import 'servers_providers.dart';
 import '../vps/vps_detail_screen.dart';
 
@@ -270,16 +270,14 @@ class _ServerCardState extends State<_ServerCard> {
     setState(() => _probing = true);
     final sw = Stopwatch()..start();
     try {
-      final s = await Socket.connect(
+      final latency = await probeTcp(
         widget.profile.host,
         widget.profile.port,
-        timeout: const Duration(seconds: 3),
+        const Duration(seconds: 3),
       );
-      sw.stop();
-      await s.close();
       if (mounted) {
         setState(() {
-          _latencyMs = sw.elapsedMilliseconds;
+          _latencyMs = latency ?? sw.elapsedMilliseconds;
           _probing = false;
         });
       }

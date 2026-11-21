@@ -2607,6 +2607,10 @@ class _TerminalScrollGestureWrapperState
   bool _isLongPressSelecting = false;
   Offset? _pointerDownPos;
 
+  /// Whether the current pointer drag actually scrolled the terminal (used to
+  /// cycle the IME focus on web after scroll-drags — see onPointerUp).
+  bool _scrolledDuringDrag = false;
+
   static final Map<double, double> _charWidthCache = {};
 
   double _getCharWidth(double fontSize) {
@@ -2870,11 +2874,22 @@ class _TerminalScrollGestureWrapperState
             //
             // The parent owns the SSH client, so it performs the scroll.
             widget.onScroll?.call(deltaY, lineHeight, event.localPosition, isAlt, hasLocal);
+            _scrolledDuringDrag = true;
           },
           onPointerUp: (_) {
             _longPressTimer?.cancel();
             _isLongPressSelecting = false;
             _pointerDownPos = null;
+            // WEB FIX: a pointer drag that scrolled the remote history leaves
+            // the browser-side IME connection detached (Flutter web engine
+            // quirk) — taps afterwards no longer reopen the hidden text
+            // input, so typing looks dead until the tab is reopened. Cycling
+            // focus restarts the IME connection deterministically.
+            if (_scrolledDuringDrag) {
+              _scrolledDuringDrag = false;
+              FocusManager.instance.primaryFocus?.unfocus();
+              widget.tab.focusNode.requestFocus();
+            }
           },
           onPointerCancel: (_) {
             _longPressTimer?.cancel();

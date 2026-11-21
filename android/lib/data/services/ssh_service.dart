@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:dartssh2/dartssh2.dart';
 import '../models/server_profile.dart';
 import 'credential_vault.dart';
+import '../transport/app_transport.dart';
+import '../transport/vnc_tunnel.dart' as vnc_tunnel;
 
 class SshResult {
   final int exitCode;
@@ -13,10 +14,14 @@ class SshResult {
   bool get ok => exitCode == 0;
 }
 
+/// Platform-neutral handle for an open SSH tunnel to a remote VNC server.
+///
+/// [localServer] is a dart:io ServerSocket on IO platforms and `null` on web
+/// (web has no local listener capability — the VNC viewer is IO-only).
 class VncTunnelSession {
-  final ServerSocket localServer;
+  final dynamic localServer;
   final int localPort;
-  final List<Socket> clientSockets = [];
+  final List<dynamic> clientSockets = [];
   final List<SSHForwardChannel> channels = [];
 
   VncTunnelSession({required this.localServer, required this.localPort});
@@ -33,7 +38,7 @@ class VncTunnelSession {
       } catch (_) {}
     }
     try {
-      await localServer.close();
+      await localServer?.close();
     } catch (_) {}
   }
 }
@@ -96,68 +101,19 @@ class SshConnectionManager {
     }
   }
 
-  /// Opens an encrypted local SSH tunnel to the VPS VNC server on remotePort (default 5901).
+  /// Opens an encrypted local SSH tunnel to the VPS VNC server on remotePort
+  /// (default 5901). IO platforms only — the web build cannot bind local
+  /// listeners; it surfaces the VNC viewer through other means (hidden there).
   Future<VncTunnelSession> openVncTunnel(
     ServerProfile profile, {
     int remotePort = 5901,
   }) async {
+    if (!supportsLocalTunnel) {
+      throw UnsupportedError(
+          'The VNC desktop viewer is not available in the web build.');
+    }
     final client = await acquire(profile);
-    final serverSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final session = VncTunnelSession(
-      localServer: serverSocket,
-      localPort: serverSocket.port,
-    );
-
-    serverSocket.listen((clientSocket) async {
-      session.clientSockets.add(clientSocket);
-      try {
-        final forwardChannel = await client.forwardLocal('127.0.0.1', remotePort);
-        session.channels.add(forwardChannel);
-
-        // Prune closed sockets/channels from the session lists — otherwise
-        // the lists grow without bound during long VNC sessions (memory leak).
-        clientSocket.listen(
-          (data) {
-            try {
-              forwardChannel.sink.add(data);
-            } catch (_) {}
-          },
-          onDone: () {
-            session.clientSockets.remove(clientSocket);
-            try { forwardChannel.close(); } catch (_) {}
-            try { clientSocket.close(); } catch (_) {}
-          },
-          onError: (_) {
-            session.clientSockets.remove(clientSocket);
-            try { forwardChannel.close(); } catch (_) {}
-            try { clientSocket.close(); } catch (_) {}
-          },
-        );
-
-        forwardChannel.stream.listen(
-          (data) {
-            try {
-              clientSocket.add(data);
-            } catch (_) {}
-          },
-          onDone: () {
-            session.channels.remove(forwardChannel);
-            try { clientSocket.close(); } catch (_) {}
-            try { forwardChannel.close(); } catch (_) {}
-          },
-          onError: (_) {
-            session.channels.remove(forwardChannel);
-            try { clientSocket.close(); } catch (_) {}
-            try { forwardChannel.close(); } catch (_) {}
-          },
-        );
-      } catch (e) {
-        session.clientSockets.remove(clientSocket);
-        clientSocket.close();
-      }
-    });
-
-    return session;
+    return vnc_tunnel.openVncTunnelImpl(client, remotePort);
   }
 
   /// Invalidate and close cached connection so the next acquire establishes a fresh socket
@@ -185,15 +141,18 @@ class SshConnectionManager {
 
     SSHSocket socket;
     try {
-      socket = await SSHSocket.connect(profile.host, profile.port, timeout: timeout);
-    } on SocketException catch (e) {
-      throw Exception(
-          'Cannot reach ${profile.host}:${profile.port} - ${e.message}.\n'
-          'Check the host/port and make sure port 22 is open.');
+      // IO: native TCP. Web: raw SSH bytes over the WebSocket⇄TCP bridge.
+      socket = await connectTcp(profile.host, profile.port, timeout);
     } on TimeoutException {
       throw Exception(
           'Timed out connecting to ${profile.host}:${profile.port}. '
           'Server may be down or port blocked.');
+    } catch (e) {
+      // Covers dart:io SocketException on IO and bridge errors on web
+      // (SocketException itself is not importable on web builds).
+      throw Exception(
+          'Cannot reach ${profile.host}:${profile.port} - $e.\n'
+          'Check the host/port and make sure the port is open.');
     }
 
     final identities = <SSHKeyPair>[];
@@ -328,8 +287,12 @@ class SshService {
         stderr: stderrBuf.toString(),
       );
     } catch (e) {
-      // On failure kill the connection so next attempt reconnects fresh
-      _manager.disconnect(profile.id);
+      // NOTE: do NOT disconnect the pooled client here. This exec shares the
+      // connection with live PTY terminals — a single failed/timed-out exec
+      // (e.g. a debounced tmux scroll command) used to kill the whole
+      // connection and freeze every open terminal. `acquire()` already
+      // replaces dead clients automatically, and openShell() retries with a
+      // fresh connection when a channel open fails.
       rethrow;
     }
   }

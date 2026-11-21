@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/services/ssh_keygen_service.dart';
+import '../../data/transport/net_probe.dart';
 import '../servers/servers_providers.dart';
 import '../vps/vps_detail_screen.dart';
 
@@ -46,20 +47,31 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     try {
       final stopwatch = Stopwatch()..start();
-      final lookup = await InternetAddress.lookup(host.trim())
-          .timeout(const Duration(seconds: 4));
-      if (lookup.isNotEmpty) {
+      // IO resolves DNS first; web probes through the bridge directly (the
+      // bridge host does the DNS).
+      final resolved = await lookupHost(host.trim());
+      if (resolved != null || kIsWeb) {
         try {
-          final socket = await Socket.connect(lookup.first, 80,
-                  timeout: const Duration(seconds: 3))
-              .catchError((_) => Socket.connect(lookup.first, 22,
-                  timeout: const Duration(seconds: 3)));
+          final latency80 = await probeTcp(
+              host.trim(), 80, const Duration(seconds: 3));
+          final latency22 = latency80 ??
+              await probeTcp(host.trim(), 22, const Duration(seconds: 3));
+          final latency = latency80 ?? latency22;
           stopwatch.stop();
-          await socket.close();
+          if (latency != null) {
+            if (mounted) {
+              setState(() {
+                _pingResult =
+                    '⚡ Reachable${resolved != null ? ' ($resolved)' : ''}\nRoundtrip Latency: ${stopwatch.elapsedMilliseconds} ms';
+                _isPinging = false;
+              });
+            }
+            return;
+          }
           if (mounted) {
             setState(() {
               _pingResult =
-                  '⚡ Reachable (${lookup.first.address})\nRoundtrip Latency: ${stopwatch.elapsedMilliseconds} ms';
+                  '🌐 Host resolved${resolved != null ? ' ($resolved)' : ''}\nDNS latency: ${stopwatch.elapsedMilliseconds} ms (Ports 80/22 filtered)';
               _isPinging = false;
             });
           }
@@ -69,12 +81,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           if (mounted) {
             setState(() {
               _pingResult =
-                  '🌐 Host resolved (${lookup.first.address})\nDNS latency: ${stopwatch.elapsedMilliseconds} ms (Ports 80/22 filtered)';
+                  '🌐 Host resolved${resolved != null ? ' ($resolved)' : ''}\nDNS latency: ${stopwatch.elapsedMilliseconds} ms (Ports 80/22 filtered)';
               _isPinging = false;
             });
           }
           return;
         }
+      }
+      if (mounted) {
+        setState(() {
+          _pingResult = '❌ Host resolution failed';
+          _isPinging = false;
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -102,14 +120,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     final ports = [22, 80, 443, 5901, 5999];
     for (final p in ports) {
-      try {
-        final sock = await Socket.connect(host.trim(), p,
-            timeout: const Duration(milliseconds: 1500));
-        await sock.close();
-        if (mounted) setState(() => _portScanResults[p] = true);
-      } catch (_) {
-        if (mounted) setState(() => _portScanResults[p] = false);
-      }
+      final latency = await probeTcp(host.trim(), p,
+          const Duration(milliseconds: 2500));
+      if (mounted) setState(() => _portScanResults[p] = latency != null);
     }
 
     if (mounted) {
