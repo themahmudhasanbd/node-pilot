@@ -332,6 +332,26 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                 value: _lockEnabled,
                 onChanged: (val) async {
                   HapticFeedback.lightImpact();
+                  if (val) {
+                    // Guard against a permanent lockout: without a PIN and
+                    // without working biometrics there is NO way to unlock,
+                    // ever (only clearing app data would recover).
+                    final hasPin = await security.hasPinCode();
+                    final bioUsable =
+                        await security.canCheckBiometrics() && _biometricEnabled;
+                    if (!hasPin && !bioUsable) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Set a PIN (or enable biometrics) before enabling App Lock'),
+                            backgroundColor: AppColors.danger,
+                          ),
+                        );
+                      }
+                      return;
+                    }
+                  }
                   await security.setLockEnabled(val);
                   setState(() => _lockEnabled = val);
                 },
