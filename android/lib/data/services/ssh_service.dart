@@ -114,6 +114,8 @@ class SshConnectionManager {
         final forwardChannel = await client.forwardLocal('127.0.0.1', remotePort);
         session.channels.add(forwardChannel);
 
+        // Prune closed sockets/channels from the session lists — otherwise
+        // the lists grow without bound during long VNC sessions (memory leak).
         clientSocket.listen(
           (data) {
             try {
@@ -121,10 +123,12 @@ class SshConnectionManager {
             } catch (_) {}
           },
           onDone: () {
+            session.clientSockets.remove(clientSocket);
             try { forwardChannel.close(); } catch (_) {}
             try { clientSocket.close(); } catch (_) {}
           },
           onError: (_) {
+            session.clientSockets.remove(clientSocket);
             try { forwardChannel.close(); } catch (_) {}
             try { clientSocket.close(); } catch (_) {}
           },
@@ -137,15 +141,18 @@ class SshConnectionManager {
             } catch (_) {}
           },
           onDone: () {
+            session.channels.remove(forwardChannel);
             try { clientSocket.close(); } catch (_) {}
             try { forwardChannel.close(); } catch (_) {}
           },
           onError: (_) {
+            session.channels.remove(forwardChannel);
             try { clientSocket.close(); } catch (_) {}
             try { forwardChannel.close(); } catch (_) {}
           },
         );
       } catch (e) {
+        session.clientSockets.remove(clientSocket);
         clientSocket.close();
       }
     });
@@ -206,12 +213,42 @@ class SshConnectionManager {
       if (password.isEmpty) throw Exception('No password saved for this server.');
     }
 
+    String? hostKeyError;
+
     final client = SSHClient(
       socket,
       username: profile.username,
       identities: identities,
       onPasswordRequest: () => Future.value(password),
-      onVerifyHostKey: (type, fp) => Future.value(true),
+      // Trust-on-first-use host key pinning: the first key of a new type is
+      // recorded per server; a CHANGED key of a known type is rejected, which
+      // blocks silent man-in-the-middle attacks (the old code accepted
+      // everything blindly).
+      onVerifyHostKey: (type, fp) async {
+        // dartssh2 passes the OpenSSH-style fingerprint as UTF-8 bytes of
+        // "SHA256:<base64>".
+        final fpStr = utf8.decode(fp);
+        final entry = '$type:$fpStr';
+        final stored = await _vault.getHostFingerprints(profile.id);
+        final known = (stored ?? '').split(',').where((s) => s.isNotEmpty).toList();
+        for (final k in known) {
+          final idx = k.indexOf(':');
+          if (idx <= 0) continue;
+          if (k.substring(0, idx) == type) {
+            if (k.substring(idx + 1) == fpStr) return true;
+            hostKeyError =
+                'HOST KEY MISMATCH for ${profile.host}:${profile.port}. The '
+                'server key of type "$type" (fingerprint $fpStr) differs from '
+                'the one pinned on a previous connection. This can indicate a '
+                'man-in-the-middle attack. If you know the server was '
+                'rekeyed, remove and re-add the server in Node Pailot.';
+            return false;
+          }
+        }
+        known.add(entry);
+        await _vault.setHostFingerprints(profile.id, known.join(','));
+        return true;
+      },
       keepAliveInterval: const Duration(seconds: 10),
     );
 
@@ -226,6 +263,7 @@ class SshConnectionManager {
           'Authentication failed - wrong password or key for user "${profile.username}".');
     } catch (e) {
       client.close();
+      if (hostKeyError != null) throw Exception(hostKeyError);
       if (e is Exception) rethrow;
       throw Exception('SSH error: $e');
     }
@@ -243,6 +281,16 @@ class _LiveConn {
   _LiveConn(this.profileId, this.client);
 }
 
+/// POSIX single-quote shell escaping for values interpolated into commands
+/// (process names, unit names, user-typed paths) so they can never break out
+/// of quoting and inject extra shell statements.
+String _shq(String value) {
+  if (value.isEmpty) return "''";
+  // Safe unquoted charset (incl. '-' and '/' for paths/names).
+  if (RegExp(r'^[A-Za-z0-9_@%+=:,./-]+$').hasMatch(value)) return value;
+  return "'${value.replaceAll("'", "'\\''")}'";
+}
+
 /// Legacy one-shot exec, kept for stats fetching, quick commands, etc.
 class SshService {
   SshService(this._manager);
@@ -258,12 +306,21 @@ class SshService {
       );
       final stdoutBuf = StringBuffer();
       final stderrBuf = StringBuffer();
-      await for (final data in session.stdout) {
-        stdoutBuf.write(utf8.decode(data, allowMalformed: true));
-      }
-      await for (final data in session.stderr) {
-        stderrBuf.write(utf8.decode(data, allowMalformed: true));
-      }
+      // Drain stdout and stderr CONCURRENTLY — reading them sequentially can
+      // deadlock when a command fills the stderr pipe buffer before stdout
+      // reaches EOF.
+      await Future.wait([
+        () async {
+          await for (final data in session.stdout) {
+            stdoutBuf.write(utf8.decode(data, allowMalformed: true));
+          }
+        }(),
+        () async {
+          await for (final data in session.stderr) {
+            stderrBuf.write(utf8.decode(data, allowMalformed: true));
+          }
+        }(),
+      ]);
       await session.done;
       return SshResult(
         exitCode: session.exitCode ?? 0,
@@ -316,16 +373,22 @@ pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist || npx --no-inst
   }
 
   Future<SshResult> pm2Action(ServerProfile profile, String action, String target) async {
+    const allowedActions = {'restart', 'stop', 'start', 'delete', 'reload', 'flush'};
+    if (!allowedActions.contains(action)) {
+      throw Exception('Unsupported PM2 action: $action');
+    }
     const prefix = r'export PATH=$PATH:/usr/local/bin:/usr/bin:~/.nvm/versions/node/$(ls ~/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:~/.bun/bin; ';
-    return exec(profile, '$prefix pm2 $action $target 2>&1', timeout: const Duration(seconds: 25));
+    return exec(profile, '$prefix pm2 $action ${_shq(target)} 2>&1',
+        timeout: const Duration(seconds: 25));
   }
 
   Future<String> fetchPm2Logs(ServerProfile profile, String target, {int lines = 50}) async {
     try {
       const prefix = r'export PATH=$PATH:/usr/local/bin:/usr/bin:~/.nvm/versions/node/$(ls ~/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:~/.bun/bin; ';
+      final safeLines = lines.clamp(1, 500);
       final res = await exec(
         profile,
-        '$prefix pm2 logs $target --lines $lines --nostream 2>&1',
+        '$prefix pm2 logs ${_shq(target)} --lines $safeLines --nostream 2>&1',
         timeout: const Duration(seconds: 15),
       );
       return res.stdout.trim().isEmpty ? res.stderr.trim() : res.stdout.trim();
@@ -355,9 +418,14 @@ pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist || npx --no-inst
   }
 
   Future<SshResult> systemdAction(ServerProfile profile, String action, String unit) async {
+    const allowedActions = {'start', 'stop', 'restart', 'reload', 'enable', 'disable'};
+    if (!allowedActions.contains(action)) {
+      throw Exception('Unsupported systemctl action: $action');
+    }
+    final quoted = _shq(unit);
     return exec(
       profile,
-      'sudo systemctl $action $unit 2>&1 || systemctl $action $unit 2>&1',
+      'sudo systemctl $action $quoted 2>&1 || systemctl $action $quoted 2>&1',
       timeout: const Duration(seconds: 25),
     );
   }
@@ -366,7 +434,7 @@ pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist || npx --no-inst
     try {
       final res = await exec(
         profile,
-        'systemctl status $unit --no-pager -n 40 2>&1',
+        'systemctl status ${_shq(unit)} --no-pager -n 40 2>&1',
         timeout: const Duration(seconds: 15),
       );
       return res.stdout.trim().isEmpty ? res.stderr.trim() : res.stdout.trim();
@@ -445,7 +513,9 @@ pm2 jlist 2>/dev/null || which pm2 >/dev/null 2>&1 && pm2 jlist || npx --no-inst
     final client = await _manager.acquire(profile);
     const script = r'''
 export DEBIAN_FRONTEND=noninteractive
-VNC_PASS="$1"
+# Password arrives as the FIRST LINE OF STDIN (before the script body) so it
+# can never break out of the shell command line as a quoted argument.
+read -r VNC_PASS
 
 echo "==> [1/4] Checking existing environment & preserving active VNCs..."
 EXISTING_PORTS=$(ss -tulpn 2>/dev/null | grep -iE 'vnc|Xvnc|Xtigervnc' | awk '{print $5}' | grep -oE '[0-9]+$' | sort -u | tr '\n' ',' | sed 's/,$//')
@@ -461,13 +531,15 @@ if command -v apt-get >/dev/null 2>&1; then
 
     if [ -n "$NEED_INSTALL" ]; then
         echo "==> [2/4] Installing missing dependencies:$NEED_INSTALL..."
-        apt-get update -y -qq
-        apt-get install -y -qq $NEED_INSTALL curl dbus-x11 || apt-get install -y -qq tmux tigervnc-standalone-server openbox xterm
+        # < /dev/null: apt/dnf must never consume the script itself, which is
+        # piped in on stdin ahead of them.
+        apt-get update -y -qq < /dev/null
+        apt-get install -y -qq $NEED_INSTALL curl dbus-x11 < /dev/null || apt-get install -y -qq tmux tigervnc-standalone-server openbox xterm < /dev/null
     else
         echo "==> [2/4] Dependencies already installed."
     fi
 elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y -q tmux tigervnc-server xfce4-session || true
+    dnf install -y -q tmux tigervnc-server xfce4-session < /dev/null || true
 fi
 
 echo "==> [3/4] Setting up persistent tmux..."
@@ -520,8 +592,12 @@ vncserver :$DISP -localhost yes -rfbport $PORT -geometry 1280x720 -depth 24
 echo "==> SETUP_FINISHED_SUCCESSFULLY:PORT=$PORT:DISP=$DISP"
 ''';
 
-    final session = await client.execute("bash -s -- '$vncPassword'");
-    session.stdin.add(utf8.encode(script));
+    // `bash -s` reads the script from stdin; the script does `read -r
+    // VNC_PASS` as its first statement, so we prepend the password line.
+    // The password never appears on the command line (no quoting bugs, no
+    // `ps`-visible plaintext, no injection).
+    final session = await client.execute('bash -s');
+    session.stdin.add(utf8.encode('$vncPassword\n$script'));
     await session.stdin.close();
 
     final controller = StreamController<String>();

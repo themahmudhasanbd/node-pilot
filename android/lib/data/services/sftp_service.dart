@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:dartssh2/dartssh2.dart';
 import '../models/server_profile.dart';
@@ -107,6 +108,38 @@ class SftpService {
         return Uint8List.fromList(chunks);
       } finally {
         await file.close();
+      }
+    } finally {
+      sftp.close();
+    }
+  }
+
+  /// Streams a remote file to a local [File] in fixed-size chunks.
+  ///
+  /// Never buffers the whole file in memory, so multi-hundred-MB downloads
+  /// no longer crash the app with OOM (the old download path used [readFile]
+  /// which accumulates every byte in a RAM list).
+  Future<int> downloadToFile(ServerProfile profile, String remotePath,
+      File localFile,
+      {void Function(int bytes)? onProgress}) async {
+    final sftp = await _sftp(profile);
+    try {
+      final remote = await sftp.open(remotePath);
+      try {
+        final sink = localFile.openWrite();
+        var total = 0;
+        try {
+          await for (final chunk in remote.read(onProgress: onProgress)) {
+            sink.add(chunk);
+            total += chunk.length;
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        return total;
+      } finally {
+        await remote.close();
       }
     } finally {
       sftp.close();

@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
+import '../../data/services/ssh_keygen_service.dart';
 import '../servers/servers_providers.dart';
 import '../vps/vps_detail_screen.dart';
 
@@ -25,6 +26,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   bool _isScanningPorts = false;
 
   String _generatedPublicKey = '';
+  String _generatedPrivateKey = '';
+  bool _showPrivateKey = false;
   bool _isGeneratingKey = false;
 
   @override
@@ -117,17 +120,30 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   void _generateQuickSshKey() {
     HapticFeedback.mediumImpact();
     setState(() => _isGeneratingKey = true);
-    Future.delayed(const Duration(milliseconds: 400), () {
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final dummyPub =
-          'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${timestamp.toRadixString(36).padRight(40, 'x')} remote-vps-mobile@device';
+    try {
+      // REAL Ed25519 keypair (OpenSSH wire format) — the old code fabricated
+      // a fake public key from a timestamp that never worked when added to
+      // authorized_keys.
+      final kp = SshKeygenService.generateEd25519();
       if (mounted) {
         setState(() {
-          _generatedPublicKey = dummyPub;
+          _generatedPublicKey = kp.publicKey;
+          _generatedPrivateKey = kp.privateKeyPem;
+          _showPrivateKey = false;
           _isGeneratingKey = false;
         });
       }
-    });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isGeneratingKey = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Key generation failed: $e'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -697,6 +713,74 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         fontFamily: 'monospace', fontSize: 10.5),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 10),
+                  Divider(height: 1, color: AppColors.borderOf(context)),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Private Key (import into Node Pailot)',
+                          style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textSecondaryOf(context))),
+                      InkWell(
+                        onTap: () {
+                          Clipboard.setData(
+                              ClipboardData(text: _generatedPrivateKey));
+                          HapticFeedback.lightImpact();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Private key copied!'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        child: const Row(
+                          children: [
+                            Icon(LucideIcons.copy,
+                                size: 13, color: AppColors.primary),
+                            SizedBox(width: 4),
+                            Text('Copy',
+                                style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: AppColors.primary,
+                                    fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _showPrivateKey
+                        ? _generatedPrivateKey
+                        : '••••••••••••••••••••••••••••••••',
+                    style: const TextStyle(
+                        fontFamily: 'monospace', fontSize: 10.5),
+                    maxLines: _showPrivateKey ? 8 : 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: () =>
+                        setState(() => _showPrivateKey = !_showPrivateKey),
+                    child: Text(
+                      _showPrivateKey ? 'Hide private key' : 'Show private key',
+                      style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Add the public key to ~/.ssh/authorized_keys, then add a '
+                    'server in Node Pailot with Private Key auth.',
+                    style: TextStyle(
+                        fontSize: 10.5,
+                        color: AppColors.textMutedOf(context)),
                   ),
                 ],
               ),

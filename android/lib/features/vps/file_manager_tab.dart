@@ -537,9 +537,8 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
       message: 'Saving from ${widget.profile.name} to Android Downloads…',
     );
 
+    File? partFile;
     try {
-      final bytes = await ref.read(sftpServiceProvider).readFile(widget.profile, e.fullPath);
-
       // Save directly to the phone's public Download directory so user can open from Files app
       Directory? targetDir;
       try {
@@ -551,13 +550,23 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
 
       targetDir ??= await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
 
+      // Stream to a .part file and rename on success: the file is never held
+      // in RAM (large downloads would OOM) and a failed transfer never leaves
+      // a corrupt file that looks complete.
       final localFile = File('${targetDir.path}/${e.name}');
-      await localFile.writeAsBytes(bytes);
+      partFile = File('${localFile.path}.part');
+
+      final bytes = await ref
+          .read(sftpServiceProvider)
+          .downloadToFile(widget.profile, e.fullPath, partFile);
+
+      await partFile.rename(localFile.path);
+      partFile = null;
 
       await notif.showTransferCompleteNotification(
         id: transferId,
         title: '✅ Download Complete • ${e.name}',
-        message: 'Saved to ${targetDir.path} (${_formatSize(bytes.length)})',
+        message: 'Saved to ${targetDir.path} (${_formatSize(bytes)})',
       );
 
       if (mounted) {
@@ -567,13 +576,17 @@ class _FileManagerTabState extends ConsumerState<FileManagerTab>
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Saved to Downloads (${_formatSize(bytes.length)}): ${localFile.path}'),
+            content: Text('Saved to Downloads (${_formatSize(bytes)}): ${localFile.path}'),
             backgroundColor: AppColors.success,
             duration: const Duration(seconds: 4),
           ),
         );
       }
     } catch (err) {
+      // Clean up the partial file so no corrupt artifact stays behind.
+      try {
+        await partFile?.delete();
+      } catch (_) {}
       await notif.cancelNotification(transferId);
       if (mounted) {
         setState(() {

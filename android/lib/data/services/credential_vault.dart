@@ -30,11 +30,20 @@ class CredentialVault {
     return str != null ? int.tryParse(str) : null;
   }
 
+  /// Pinned SSH host key fingerprints ("type:fp,type:fp"), used for
+  /// trust-on-first-use host verification (MITM protection).
+  Future<String?> getHostFingerprints(String serverId) =>
+      _storage.read(key: 'srv_${serverId}_hostfp');
+
+  Future<void> setHostFingerprints(String serverId, String value) =>
+      _storage.write(key: 'srv_${serverId}_hostfp', value: value);
+
   Future<void> deleteAll(String serverId) async {
     await _storage.delete(key: 'srv_${serverId}_pw');
     await _storage.delete(key: 'srv_${serverId}_key');
     await _storage.delete(key: 'srv_${serverId}_pass');
     await _storage.delete(key: 'srv_${serverId}_vnc_pw');
     await _storage.delete(key: 'srv_${serverId}_vnc_port');
+    await _storage.delete(key: 'srv_${serverId}_hostfp');
   }
 }
