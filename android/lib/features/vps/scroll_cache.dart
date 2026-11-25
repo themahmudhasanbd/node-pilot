@@ -34,9 +34,17 @@
 ///     captured mid-typing, now complete), the transcript tail is
 ///     repaired in place instead of keeping the truncated copy.
 ///
-/// Limits (inherent to the technique): only content that was actually
-/// displayed while the cache was recording exists; the view is read-only
-/// (typing returns to the live screen).
+/// v0.5.0 — seeding: the transcript no longer starts empty. On open,
+/// the tab seeds the cache from the server's tmux scrollback
+/// (`capture-pane -p -J -S -5000`, which returns the full shell history
+/// even while a fullscreen app is running — verified on tmux 3.2a), so
+/// the phone holds the terminal's whole history from the first second.
+/// Snapshot stitching then appends fullscreen-app screens on top of the
+/// seed, and capture refreshes keep the shell portion in sync.
+///
+/// Limits (inherent to the technique): a fullscreen app's own transcript
+/// only exists for the time it was displayed while the cache was
+/// recording; the view is read-only (typing returns to the live screen).
 class ScrollCache {
   ScrollCache({this.maxLines = 5000});
 
@@ -78,6 +86,21 @@ class ScrollCache {
     _rawScreen = <String>[];
     _pendingRaw = null;
     _volatileBottom = false;
+  }
+
+  /// Replace the transcript with history captured from the server
+  /// (tmux capture-pane), v0.5.0. Stitch state resets: the next
+  /// snapshotted region is stitched against the seed's tail (see
+  /// _ingestRegion), so the screen that was visible at capture time is
+  /// not duplicated when recording continues.
+  void seed(List<String> captured) {
+    clear();
+    final lines = List<String>.of(captured);
+    while (lines.isNotEmpty && lines.last.trim().isEmpty) {
+      lines.removeLast();
+    }
+    _lines.addAll(lines);
+    _cap();
   }
 
   /// Ingest one raw snapshot of the alternate buffer: one string per
@@ -161,7 +184,29 @@ class ScrollCache {
 
   void _ingestRegion(List<String> region) {
     if (_screen.isEmpty) {
-      _lines.addAll(region);
+      if (_lines.isEmpty) {
+        _lines.addAll(region);
+      } else {
+        // Seeded transcript (v0.5.0): stitch the region against the
+        // seed's tail. The capture's tail is the screen that was
+        // visible at capture time, so an overlapping region appends
+        // only what is genuinely new; a region with no overlap (the
+        // first screen of a fullscreen app, whose transcript the
+        // capture cannot contain) is appended whole.
+        final window = _lines.length > region.length
+            ? _lines.sublist(_lines.length - region.length)
+            : List<String>.of(_lines);
+        final maxCand =
+            window.length < region.length ? window.length : region.length;
+        var k = 0;
+        for (var cand = maxCand; cand >= 1; cand--) {
+          if (_overlapVerdict(window, region, cand) != 0) {
+            k = cand;
+            break;
+          }
+        }
+        _lines.addAll(region.sublist(k));
+      }
       _screen = region;
       _cap();
       return;

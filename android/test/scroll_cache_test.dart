@@ -160,4 +160,48 @@ void main() {
       expect(c.lines, ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8']);
     });
   });
+
+  // v0.5.0: on open, the transcript is seeded from the server's tmux
+  // scrollback (capture-pane) so the full history is on the phone from
+  // the first second; snapshot stitching continues on top of the seed.
+  group('ScrollCache seeding (v0.5.0)', () {
+    test('seed loads the captured history immediately', () {
+      final c = ScrollCache();
+      c.seed(['boot', 'cmd1', 'out1', 'cmd2', 'out2', 'PROMPT']);
+      expect(c.lines, ['boot', 'cmd1', 'out1', 'cmd2', 'out2', 'PROMPT']);
+      expect(c.hasHistory, isTrue);
+    });
+
+    test('seed trims trailing blank lines and respects the cap', () {
+      final c = ScrollCache(maxLines: 3);
+      c.seed(['a', 'b', 'c', 'd', '', '']);
+      expect(c.lines, ['b', 'c', 'd']);
+    });
+
+    test('re-snapshotting the seeded screen does not duplicate it', () {
+      final c = ScrollCache();
+      c.seed(['boot', 'cmd output', 'PROMPT']);
+      // the same screen is recorded twice (identical frames are held),
+      // then the view grows by one line
+      c.ingest(['boot', 'cmd output', 'PROMPT']);
+      c.ingest(['boot', 'cmd output', 'PROMPT']);
+      c.ingest(['cmd output', 'PROMPT', 'new line']);
+      expect(c.lines, ['boot', 'cmd output', 'PROMPT', 'new line']);
+    });
+
+    test('a fullscreen app screen appends on top of the shell seed', () {
+      final c = ScrollCache();
+      c.seed(['shell cmd', 'shell out', 'PROMPT']);
+      c.ingest(['app line 1', 'app line 2', 'INPUT', 'STATUS']);
+      c.ingest(['app line 1', 'app line 2', 'app line 3', 'INPUT', 'STATUS']);
+      expect(c.lines, [
+        'shell cmd',
+        'shell out',
+        'PROMPT',
+        'app line 1',
+        'app line 2',
+        'app line 3',
+      ]);
+    });
+  });
 }

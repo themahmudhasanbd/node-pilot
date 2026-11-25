@@ -68,6 +68,20 @@ class TerminalTabItem {
   /// to wheel events or page keys. See scroll_cache.dart.
   final ScrollCache scrollCache = ScrollCache();
 
+  /// Last tmux capture-pane refresh of the local history (v0.5.0).
+  DateTime? lastCaptureAt;
+
+  /// Whether the local history has been seeded from the tmux
+  /// scrollback on this connection (v0.5.0).
+  bool historySeeded = false;
+
+  /// True while the local transcript is purely the seeded tmux shell
+  /// history, so a capture refresh may replace it wholesale. Set false
+  /// once fullscreen-app screens have been stitched in on top of a
+  /// seed — a capture cannot represent those, so refreshes stop
+  /// replacing (the app's transcript is worth more than a resync).
+  bool cacheSeedIsShellOnly = true;
+
   void rebindUi() {
     focusNode = FocusNode();
     scrollController = ScrollController();
@@ -429,6 +443,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // Stream UTF-8 decoding with multi-byte chunk preservation
     // so split Unicode/box-drawing/emojis/colored output never get mangled
     tab.scrollCache.clear(); // fresh (re)connection — new recording
+    tab.cacheSeedIsShellOnly = true;
+    tab.historySeeded = false;
+    tab.lastCaptureAt = null;
+    // v0.5.0: seed the local history from the tmux scrollback shortly
+    // after (re)connect — the persistent session lives server-side, so
+    // the phone holds the terminal's full history from first open and
+    // capture refreshes keep it in sync in the background.
+    Future.delayed(const Duration(milliseconds: 900), () {
+      unawaited(_refreshHistoryCapture(tab, force: true));
+    });
     tab.outSub = session.stdout
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -818,19 +842,27 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // server.
     if (_cacheScrollOpen) return;
 
-    // Fullscreen app with a recorded history: an upward drag of ~60px
-    // opens the LOCAL history view. Below the threshold nothing is sent
-    // anywhere, so the wheel / page-key paths below never fire first
-    // and then get pre-empted mid-gesture.
-    if (isAlt && tab.scrollCache.hasHistory) {
+    // Local history (v0.5.0): the transcript is seeded from the tmux
+    // scrollback on open and synced in the background, so an upward
+    // drag opens the LOCAL history view for the shell AND for
+    // fullscreen apps alike — no server signal is involved at all.
+    // Below the open threshold nothing is sent anywhere, so the paths
+    // below never fire first and get pre-empted mid-gesture.
+    if (tab.scrollCache.hasHistory) {
       if (deltaY < 0) {
         _cacheOpenAccumulator += deltaY;
-        if (_cacheOpenAccumulator <= -60) {
+        if (_cacheOpenAccumulator <= -40) {
           _cacheOpenAccumulator = 0;
+          if (!isAlt) unawaited(_refreshHistoryCapture(tab));
           setState(() => _cacheScrollOpen = true);
         }
       } else {
         _cacheOpenAccumulator = 0;
+        // Down-drag at the live edge: a fullscreen app may still be
+        // scrolled up internally (e.g. after the PgUp toolbar button),
+        // so keep sending it page keys; the shell is already at its
+        // bottom and needs nothing.
+        if (isAlt) _sendPageKeys(deltaY, lineHeight);
       }
       return;
     }
@@ -895,14 +927,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   ///
   /// Sign convention mirrors [_forwardWheelRemote] (the previous
   /// alt-buffer path): dragging UP (negative deltaY) moves BACK into the
-  /// app's history → PageUp; dragging down → PageDown. Roughly one screen
-  /// of drag produces one page key, capped per gesture burst.
+  /// app's history → PageUp; dragging down → PageDown. About a third of
+  /// a screen of drag produces one page key, capped per gesture burst
+  /// (v0.5.0: a full screen per key — the v0.4.1 span — meant a normal
+  /// phone drag of a few hundred px never sent a single key).
   void _sendPageKeys(double deltaY, double lineHeight) {
     final tab = _activeTab;
     if (tab == null || tab.session == null) return;
     _pageKeyAccumulator += deltaY;
     final rows = tab.terminal.viewHeight > 5 ? tab.terminal.viewHeight : 24;
-    final pageSpan = lineHeight * rows * 0.9;
+    final pageSpan = lineHeight * rows * 0.35;
     if (pageSpan <= 0) return;
     final pages = (_pageKeyAccumulator / pageSpan).toInt();
     if (pages == 0) return;
@@ -935,9 +969,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       _snapshotTimer = null;
       if (!mounted) return;
       if (!tab.terminal.isUsingAltBuffer) {
-        // The fullscreen app exited — its recording belongs to a dead
-        // view; the next app starts with a clean cache.
-        if (tab.scrollCache.length > 0) tab.scrollCache.clear();
+        // Shell mode: the transcript is the seeded tmux history, kept
+        // in sync by capture refreshes — never wipe it here. (v0.4.x
+        // cleared the cache when a fullscreen app exited, which also
+        // erased the app's stitched transcript.)
         return;
       }
       try {
@@ -951,9 +986,16 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
             CellOffset(width - 1, rows - 1),
           ),
         );
-        tab.scrollCache.ingest(
-          text.split('\n').map((l) => l.trimRight()).toList(),
-        );
+        final snapRows = text.split('\n').map((l) => l.trimRight()).toList();
+        // The local buffer's last row is tmux's own status bar — tmux
+        // draws it into the client terminal, so it is not pane content
+        // (capture-pane never returns it) and its clock makes it a
+        // false volatile line. Drop it before recording.
+        if (snapRows.isNotEmpty && snapRows.last.startsWith('[rvps_')) {
+          snapRows.removeLast();
+        }
+        tab.scrollCache.ingest(snapRows);
+        if (tab.historySeeded) tab.cacheSeedIsShellOnly = false;
       } catch (_) {}
     });
   }
@@ -1389,6 +1431,47 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // tmux's `scroll-up` moves one line per repetition, so `lines` is the
     // step count.
     _runTmuxScroll(lines > 0 ? 'up' : 'down', lines.abs());
+  }
+
+  /// v0.5.0: seed / refresh the tab's LOCAL history from the server's
+  /// tmux scrollback. capture-pane returns the full shell history even
+  /// while a fullscreen app is running (verified on tmux 3.2a), so on
+  /// open the phone immediately holds the terminal's history; snapshot
+  /// stitching then appends fullscreen-app screens on top, and shell
+  /// refreshes (throttled to one per 3s) keep the shell portion in sync
+  /// in the background. A refresh replaces the transcript only while it
+  /// is purely shell history — once app screens are stitched in, the
+  /// capture can no longer represent the transcript and is skipped.
+  Future<void> _refreshHistoryCapture(TerminalTabItem tab,
+      {bool force = false}) async {
+    if (!tab.tmuxAvailable || tab.session == null) return;
+    final now = DateTime.now();
+    if (!force &&
+        tab.lastCaptureAt != null &&
+        now.difference(tab.lastCaptureAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    tab.lastCaptureAt = now;
+    try {
+      final res = await ref.read(sshServiceProvider).exec(
+            widget.profile,
+            'tmux capture-pane -t "${_tmuxSessionName(tab)}" '
+            '-p -J -S -5000 2>/dev/null',
+            timeout: const Duration(seconds: 12),
+          );
+      final lines = res.stdout.split('\n').map((l) => l.trimRight()).toList();
+      while (lines.isNotEmpty && lines.last.isEmpty) {
+        lines.removeLast();
+      }
+      if (lines.isEmpty) return;
+      if (!tab.historySeeded || tab.cacheSeedIsShellOnly) {
+        tab.scrollCache.seed(lines);
+        tab.historySeeded = true;
+        if (_cacheScrollOpen && mounted && _activeTab == tab) {
+          setState(() {});
+        }
+      }
+    } catch (_) {}
   }
 
   /// Fetches the full remote scrollback of the tmux session.
