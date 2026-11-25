@@ -16,6 +16,24 @@
 /// for every app, no server round-trip, works even while the network is
 /// down.
 ///
+/// v0.4.1 — the OpenCode field failure: OpenCode paints a LIVE status
+/// line ("Thinking... 7.0s") directly above its input box. It is not
+/// static, so the chrome crop keeps it as the content region's last
+/// line, and it changes every second. Two consequences, both fixed here:
+///  1. The line is PINNED — when the content above scrolls, it stays on
+///     the region's last row, so an exact suffix/prefix overlap between
+///     consecutive screens never matches (the pinned line pairs with a
+///     content line) and v0.4.0 fell back to replace-tail forever: the
+///     transcript never grew and touch scroll stayed dead. The cache now
+///     LEARNS the volatile bottom line (two regions identical except
+///     their last line) and excludes it from stitching entirely.
+///  2. The overlap search tolerates a single mismatch on its LAST
+///     compared pair — that pair always involves the screen's bottom
+///     line, which is exactly the line a streaming app is still writing.
+///     If the newer version of that line extends the older one (a line
+///     captured mid-typing, now complete), the transcript tail is
+///     repaired in place instead of keeping the truncated copy.
+///
 /// Limits (inherent to the technique): only content that was actually
 /// displayed while the cache was recording exists; the view is read-only
 /// (typing returns to the live screen).
@@ -27,7 +45,7 @@ class ScrollCache {
 
   final List<String> _lines = <String>[];
 
-  /// Last ingested content region (chrome already cropped).
+  /// Last ingested content region (chrome cropped, volatile line dropped).
   List<String> _screen = <String>[];
 
   /// Last raw screen (before cropping), for chrome detection.
@@ -36,7 +54,14 @@ class ScrollCache {
   /// The very first frame is held back uncommitted: chrome (input box /
   /// status bar) can only be identified by comparing TWO frames — the
   /// bottom lines that stay identical while content above them changes.
+  /// Identical frames carry no such evidence, so the hold continues
+  /// until a differing frame arrives.
   List<String>? _pendingRaw;
+
+  /// True once a volatile bottom line has been identified (see class
+  /// doc): the region's last line changes while everything above it is
+  /// identical, i.e. it is a pinned status line, not content.
+  bool _volatileBottom = false;
 
   /// The stitched transcript, oldest first.
   List<String> get lines => List<String>.unmodifiable(_lines);
@@ -52,6 +77,7 @@ class ScrollCache {
     _screen = <String>[];
     _rawScreen = <String>[];
     _pendingRaw = null;
+    _volatileBottom = false;
   }
 
   /// Ingest one raw snapshot of the alternate buffer: one string per
@@ -64,19 +90,33 @@ class ScrollCache {
     }
     if (screen.isEmpty) return;
 
-    // First frame ever: hold it as pending until a second frame makes
-    // chrome detection possible (see _pendingRaw).
+    // First frames: hold until a DIFFERING frame makes chrome (and a
+    // possible volatile status line) identifiable.
     if (_pendingRaw != null) {
       final first = _pendingRaw!;
+      if (_listEquals(first, screen)) {
+        _pendingRaw = screen; // still no evidence — keep holding
+        return;
+      }
       _pendingRaw = null;
       final shared = _commonSuffix(first, screen);
-      // Identical frames carry no chrome evidence — commit uncropped.
-      final firstCrop = _listEquals(first, screen) ? 0 : shared;
-      _rawScreen = first;
-      _ingestRegion(
-          firstCrop > 0 ? first.sublist(0, first.length - firstCrop) : first);
-      // fall through: the current frame is processed against _rawScreen
-    } else if (_screen.isEmpty && _rawScreen.isEmpty) {
+      _rawScreen = screen;
+      var firstRegion = shared > 0
+          ? first.sublist(0, first.length - shared)
+          : List<String>.of(first);
+      var region = shared > 0
+          ? screen.sublist(0, screen.length - shared)
+          : List<String>.of(screen);
+      if (_isVolatilePair(firstRegion, region)) {
+        _volatileBottom = true;
+        firstRegion = firstRegion.sublist(0, firstRegion.length - 1);
+        region = region.sublist(0, region.length - 1);
+      }
+      if (firstRegion.isNotEmpty) _ingestRegion(firstRegion);
+      if (region.isNotEmpty) _ingestRegion(region);
+      return;
+    }
+    if (_screen.isEmpty && _rawScreen.isEmpty) {
       _pendingRaw = screen;
       return;
     }
@@ -85,7 +125,6 @@ class ScrollCache {
     // screen is the app's static bottom chrome (input box, status bar)
     // — it does not move when the content above it scrolls, so it must
     // not enter the transcript (it would repeat on every frame).
-    // Never crop more than half the screen.
     var crop = 0;
     if (_rawScreen.isNotEmpty) {
       crop = _commonSuffix(_rawScreen, screen);
@@ -93,9 +132,30 @@ class ScrollCache {
     }
     _rawScreen = screen;
 
-    final region =
+    var region =
         crop > 0 ? screen.sublist(0, screen.length - crop) : List<String>.of(screen);
     if (region.isEmpty) return;
+
+    // Volatile bottom line: learn it the first time the region changes
+    // ONLY in its last line, then exclude that line from stitching (it
+    // is pinned — pairing it against scrolled content corrupts every
+    // overlap). If the line already reached the transcript tail (it was
+    // committed before the pattern was seen), remove that one copy.
+    if (!_volatileBottom && _isVolatilePair(_screen, region)) {
+      _volatileBottom = true;
+      if (_lines.isNotEmpty &&
+          _screen.isNotEmpty &&
+          _lines.last == _screen.last) {
+        _lines.removeLast();
+      }
+      if (_screen.isNotEmpty) {
+        _screen = _screen.sublist(0, _screen.length - 1);
+      }
+    }
+    if (_volatileBottom) {
+      region = region.sublist(0, region.length - 1);
+      if (region.isEmpty) return;
+    }
     _ingestRegion(region);
   }
 
@@ -109,21 +169,42 @@ class ScrollCache {
     if (_listEquals(region, _screen)) return; // unchanged frame
 
     // Scroll case: the new region's head overlaps the old screen's tail
-    // (the view moved forward by region.length - k lines).
+    // (the view moved forward by region.length - k lines). Accept the
+    // largest overlap that matches exactly — or, failing that, one whose
+    // ONLY mismatch is the last compared pair. That pair always involves
+    // the old screen's bottom line, the line a streaming app is still
+    // writing (or a status line that ticked between snapshots); every
+    // other line must match exactly.
     final maxK = _screen.length < region.length ? _screen.length : region.length;
     var k = 0;
+    var fuzzyLast = false;
     for (var cand = maxK; cand >= 1; cand--) {
-      if (!_suffixPrefixEquals(_screen, region, cand)) continue;
+      final verdict = _overlapVerdict(_screen, region, cand);
+      if (verdict == 0) continue;
       // A full overlap means identical content (handled above) or a
       // one-line shift; smaller overlaps must contain a non-blank line,
       // otherwise blank rows would fake a scroll and duplicate content.
-      if (cand == maxK || _hasNonBlank(region, 0, cand)) {
-        k = cand;
-        break;
-      }
+      if (cand < maxK && !_hasNonBlank(region, 0, cand)) continue;
+      k = cand;
+      fuzzyLast = verdict == 2;
+      break;
     }
 
     if (k > 0) {
+      if (fuzzyLast) {
+        // The mismatching pair is (_screen.last, region[k - 1]). If the
+        // region's version EXTENDS the screen's, the transcript holds a
+        // line that was captured mid-typing — repair it with the
+        // completed text instead of keeping the truncated copy.
+        final oldLine = _screen[_screen.length - 1];
+        final newLine = region[k - 1];
+        if (_lines.isNotEmpty &&
+            _lines.last == oldLine &&
+            newLine.length > oldLine.length &&
+            newLine.startsWith(oldLine)) {
+          _lines[_lines.length - 1] = newLine;
+        }
+      }
       _lines.addAll(region.sublist(k));
     } else {
       // Repaint / jump: the visible screen changed in place (spinner,
@@ -143,6 +224,46 @@ class ScrollCache {
     if (excess > 0) {
       _lines.removeRange(0, excess);
     }
+  }
+
+  /// Compares the last [k] lines of [a] with the first [k] lines of [b].
+  /// Returns 0 = no match, 1 = exact match, 2 = match except the LAST
+  /// compared pair (both lines non-blank). The last-pair tolerance is
+  /// what lets stitching survive a bottom line that mutated between
+  /// snapshots; mismatches anywhere else reject the overlap.
+  static int _overlapVerdict(List<String> a, List<String> b, int k) {
+    final aStart = a.length - k;
+    var mismatches = 0;
+    var mismatchAtLast = false;
+    for (var i = 0; i < k; i++) {
+      if (a[aStart + i] != b[i]) {
+        mismatches++;
+        mismatchAtLast = i == k - 1;
+        if (mismatches > 1) return 0;
+      }
+    }
+    if (mismatches == 0) return 1;
+    if (k >= 2 &&
+        mismatchAtLast &&
+        a[a.length - 1].trim().isNotEmpty &&
+        b[k - 1].trim().isNotEmpty) {
+      return 2;
+    }
+    return 0;
+  }
+
+  /// True when [a] and [b] are identical except for their last lines,
+  /// which differ and are both non-blank: the signature of a pinned,
+  /// live status line (timer, spinner, clock) sitting at the bottom of
+  /// the content region.
+  static bool _isVolatilePair(List<String> a, List<String> b) {
+    if (a.isEmpty || a.length != b.length || a.length < 2) return false;
+    if (a.last == b.last) return false;
+    if (a.last.trim().isEmpty || b.last.trim().isEmpty) return false;
+    for (var i = 0; i < a.length - 1; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   /// Length of the static bottom chrome shared by two screens: the run
@@ -171,15 +292,6 @@ class ScrollCache {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
-
-  /// True when the last [k] lines of [a] equal the first [k] of [b].
-  static bool _suffixPrefixEquals(List<String> a, List<String> b, int k) {
-    final aStart = a.length - k;
-    for (var i = 0; i < k; i++) {
-      if (a[aStart + i] != b[i]) return false;
     }
     return true;
   }

@@ -794,9 +794,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   /// and the remote tmux scroll could never be reached — scrolling looked
   /// completely dead):
   ///
-  /// - alt buffer (vim/htop/less, or tmux itself) → forward a wheel event to
-  ///   the remote app; when the local terminal cannot encode wheels (remote
-  ///   mouse reporting off), fall back to the remote tmux history exec.
+  /// - alt buffer (vim/htop/less, OpenCode) → the LOCAL history view once
+  ///   the ScrollCache has recorded enough screens; before that, send
+  ///   PageUp/PageDown keys to the app (v0.4.1 — forwarded wheel events
+  ///   die inside tmux for OpenCode, page keys are proven to work).
   /// - main buffer + shell inside tmux → scroll the REMOTE tmux history via
   ///   a dedicated SSH exec (`copy-mode` + `send-keys -X -N scroll-up/down`),
   ///   verified live on tmux 3.2a (pos 0→10→30→0).
@@ -838,10 +839,15 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     // runs next may consume wheel events properly.
     if (!isAlt && tab.altScrollPageKeys) tab.altScrollPageKeys = false;
 
-    // Learned dead end (see altScrollPageKeys): this fullscreen app ignores
-    // forwarded wheels and tmux copy-mode has no history for it — scroll it
-    // with PageUp/PageDown keys directly.
-    if (isAlt && tab.altScrollPageKeys) {
+    // Fullscreen app, no recorded history yet: PageUp/PageDown keys are
+    // the one scroll signal every fullscreen app understands (the
+    // toolbar PgUp button scrolls OpenCode — user-verified on device).
+    // Forwarded wheel events die for OpenCode inside tmux, and the
+    // v0.3.11 route only learned that (altScrollPageKeys) AFTER a wheel
+    // had already frozen the pane in copy-mode "[0/0]". So alt-buffer
+    // drags send page keys directly; once the ScrollCache has history,
+    // the local history view above takes over and nothing is sent.
+    if (isAlt) {
       _sendPageKeys(deltaY, lineHeight);
       return;
     }

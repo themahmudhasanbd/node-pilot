@@ -40,18 +40,24 @@ void main() {
       c.ingest(['a', 'b', 'INPUT', 'STATUS']);
       c.ingest(['a', 'b', 'INPUT', 'STATUS']);
       c.ingest(['a', 'b', 'INPUT', 'STATUS']);
-      // A fully static screen gives no chrome evidence, so the first
-      // frame is committed whole (documented v1 wart) — but duplicates
-      // never accumulate and there is no scrollable history.
-      expect(c.lines, ['a', 'b', 'INPUT', 'STATUS']);
+      // A fully static screen gives no chrome evidence, so nothing is
+      // committed yet (v0.4.1: the first frame is held until a differing
+      // frame identifies the chrome — v0.4.0 committed it whole and
+      // polluted the transcript with the chrome lines).
+      expect(c.lines, isEmpty);
+      expect(c.hasHistory, isFalse);
+      c.ingest(['a', 'b', 'c', 'INPUT', 'STATUS']);
+      expect(c.lines, ['a', 'b', 'c']);
       expect(c.hasHistory, isFalse);
     });
 
-    test('in-place repaint replaces the visible tail (spinner case)', () {
+    test('in-place repaint replaces the visible tail', () {
       final c = ScrollCache();
-      c.ingest(['a', 'b', 'working.', 'INPUT', 'STATUS']);
-      c.ingest(['a', 'b', 'working..', 'INPUT', 'STATUS']);
-      expect(c.lines, ['a', 'b', 'working..']);
+      c.ingest(['a', 'working.', 'z', 'INPUT', 'STATUS']);
+      // a repaint that changes more than the region's last line is a
+      // genuine in-place redraw, not a volatile status line
+      c.ingest(['a', 'working..', 'y', 'INPUT', 'STATUS']);
+      expect(c.lines, ['a', 'working..', 'y']);
     });
 
     test('chrome never enters the transcript while streaming', () {
@@ -101,6 +107,57 @@ void main() {
       c.ingest(['a', 'b', '', '', '']);
       c.ingest(['a', 'b', 'c', '', '']);
       expect(c.lines, ['a', 'b', 'c']);
+    });
+  });
+
+  // OpenCode's real screen shape (v0.4.0 field failure, 2026-11-25):
+  // above the static input chrome sits a LIVE status line ("Thinking...
+  // 7.0s") that changes every second. It is not static, so the chrome
+  // crop keeps it as the content region's last line — and in v0.4.0 its
+  // constant mutation broke the exact-match overlap stitch on every
+  // scroll, so the transcript never grew and touch scroll stayed dead.
+  group('ScrollCache with a volatile status line (OpenCode shape)', () {
+    List<String> frame(List<String> content, String timer) => [
+          ...content,
+          timer,
+          'INPUT',
+          'HINT',
+        ];
+
+    test('scrolling stitches even while the status line ticks', () {
+      final c = ScrollCache();
+      c.ingest(frame(['C1', 'C2', 'C3', 'C4', 'C5'], 'Thinking 1s'));
+      c.ingest(frame(['C1', 'C2', 'C3', 'C4', 'C5'], 'Thinking 2s'));
+      c.ingest(frame(['C2', 'C3', 'C4', 'C5', 'C6'], 'Thinking 3s'));
+      c.ingest(frame(['C3', 'C4', 'C5', 'C6', 'C7'], 'Thinking 4s'));
+      expect(c.lines, ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7']);
+      expect(c.hasHistory, isTrue);
+    });
+
+    test('the volatile status line never enters the transcript', () {
+      final c = ScrollCache();
+      c.ingest(frame(['C1', 'C2', 'C3'], 'Thinking 1s'));
+      c.ingest(frame(['C1', 'C2', 'C3'], 'Thinking 2s'));
+      c.ingest(frame(['C2', 'C3', 'C4'], 'Thinking 3s'));
+      expect(c.lines, ['C1', 'C2', 'C3', 'C4']);
+      expect(c.lines.any((l) => l.startsWith('Thinking')), isFalse);
+    });
+
+    test('a line captured mid-typing is completed by a later frame', () {
+      final c = ScrollCache();
+      c.ingest(['m1', 'm2', 'Hello wor', 'INPUT', 'STATUS']);
+      c.ingest(['m1', 'm2', 'Hello wor', 'INPUT', 'STATUS']);
+      // the view scrolls: the partial line moves up, completed
+      c.ingest(['m2', 'Hello world', 'm3', 'INPUT', 'STATUS']);
+      expect(c.lines, ['m1', 'm2', 'Hello world', 'm3']);
+    });
+
+    test('multi-line scroll bursts stitch without losing lines', () {
+      final c = ScrollCache();
+      c.ingest(frame(['C1', 'C2', 'C3', 'C4', 'C5'], 'Thinking 1s'));
+      c.ingest(frame(['C1', 'C2', 'C3', 'C4', 'C5'], 'Thinking 2s'));
+      c.ingest(frame(['C4', 'C5', 'C6', 'C7', 'C8'], 'Thinking 5s'));
+      expect(c.lines, ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8']);
     });
   });
 }
