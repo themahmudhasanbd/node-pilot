@@ -255,6 +255,15 @@ class SshService {
   SshService(this._manager);
   final SshConnectionManager _manager;
 
+  /// Lightweight connection test: opens (or reuses) the pooled SSH
+  /// connection and waits only for authentication. Unlike [fetchStats] this
+  /// runs NO remote command, so a slow or loaded server — or a stats command
+  /// that hangs — can never make a working server look unreachable. The
+  /// connect/auth timeouts live in [SshConnectionManager._openClient].
+  Future<void> testConnection(ServerProfile profile) async {
+    await _manager.acquire(profile);
+  }
+
   Future<SshResult> exec(ServerProfile profile, String command,
       {Duration timeout = const Duration(seconds: 30)}) async {
     final client = await _manager.acquire(profile);
@@ -268,23 +277,39 @@ class SshService {
       // Drain stdout and stderr CONCURRENTLY — reading them sequentially can
       // deadlock when a command fills the stderr pipe buffer before stdout
       // reaches EOF.
-      await Future.wait([
-        () async {
-          await for (final data in session.stdout) {
-            stdoutBuf.write(utf8.decode(data, allowMalformed: true));
-          }
-        }(),
-        () async {
-          await for (final data in session.stderr) {
-            stderrBuf.write(utf8.decode(data, allowMalformed: true));
-          }
-        }(),
-      ]);
-      await session.done;
-      return SshResult(
-        exitCode: session.exitCode ?? 0,
-        stdout: stdoutBuf.toString(),
-        stderr: stderrBuf.toString(),
+      //
+      // The timeout covers the WHOLE command (drain + done), not just the
+      // channel open: previously a remote command that never exited (a
+      // hanging stats probe, a process waiting on stdin) spun forever and
+      // froze the caller — e.g. the detail screen stuck on "Connecting…".
+      final drain = () async {
+        await Future.wait([
+          () async {
+            await for (final data in session.stdout) {
+              stdoutBuf.write(utf8.decode(data, allowMalformed: true));
+            }
+          }(),
+          () async {
+            await for (final data in session.stderr) {
+              stderrBuf.write(utf8.decode(data, allowMalformed: true));
+            }
+          }(),
+        ]);
+        await session.done;
+        return SshResult(
+          exitCode: session.exitCode ?? 0,
+          stdout: stdoutBuf.toString(),
+          stderr: stderrBuf.toString(),
+        );
+      }();
+      return await drain.timeout(
+        timeout,
+        onTimeout: () {
+          try {
+            session.close();
+          } catch (_) {}
+          throw Exception('Command timed out after ${timeout.inSeconds}s');
+        },
       );
     } catch (e) {
       // NOTE: do NOT disconnect the pooled client here. This exec shares the
@@ -480,7 +505,29 @@ export DEBIAN_FRONTEND=noninteractive
 # can never break out of the shell command line as a quoted argument.
 read -r VNC_PASS
 
-echo "==> [1/4] Checking existing environment & preserving active VNCs..."
+# Fail LOUDLY: the setup wizard only reports success when it sees the
+# SETUP_FINISHED_SUCCESSFULLY marker at the very end of this script, so any
+# real failure must abort BEFORE that marker with a SETUP_FAILED line the
+# user can act on. (Previously every failure was swallowed and the script
+# printed success unconditionally — e.g. apt failing for a non-root Ubuntu
+# user left the server unconfigured while the app said "Setup complete".)
+fail() { echo "==> SETUP_FAILED: $1"; exit 1; }
+
+# Package installs need root. Fresh Ubuntu VPSs usually log in as a non-root
+# user (e.g. "ubuntu") with passwordless sudo — use `sudo -n` there. If we
+# have neither root nor passwordless sudo, fail clearly instead of letting
+# every apt command fail one by one. `sudo -n` never prompts, so it can
+# never eat the script from stdin.
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        SUDO="sudo -n"
+    else
+        fail "Setup needs root. Log in as root, or give this user passwordless sudo, then run setup again."
+    fi
+fi
+
+echo "==> STEP: [1/4] Checking existing environment & preserving active VNCs..."
 EXISTING_PORTS=$(ss -tulpn 2>/dev/null | grep -iE 'vnc|Xvnc|Xtigervnc' | awk '{print $5}' | grep -oE '[0-9]+$' | sort -u | tr '\n' ',' | sed 's/,$//')
 if [ -n "$EXISTING_PORTS" ]; then
     echo "==> Note: Detected existing VNC port(s): $EXISTING_PORTS (will preserve them)"
@@ -493,19 +540,29 @@ if command -v apt-get >/dev/null 2>&1; then
     command -v xfce4-session >/dev/null 2>&1 || command -v openbox >/dev/null 2>&1 || NEED_INSTALL="$NEED_INSTALL xfce4"
 
     if [ -n "$NEED_INSTALL" ]; then
-        echo "==> [2/4] Installing missing dependencies:$NEED_INSTALL..."
+        echo "==> STEP: [2/4] Installing missing dependencies:$NEED_INSTALL..."
         # < /dev/null: apt/dnf must never consume the script itself, which is
         # piped in on stdin ahead of them.
-        apt-get update -y -qq < /dev/null
-        apt-get install -y -qq $NEED_INSTALL curl dbus-x11 < /dev/null || apt-get install -y -qq tmux tigervnc-standalone-server openbox xterm < /dev/null
+        $SUDO apt-get update -y -qq < /dev/null || fail "apt-get update failed — check the server's network/DNS and apt sources."
+        $SUDO apt-get install -y -qq $NEED_INSTALL curl dbus-x11 < /dev/null || \
+        $SUDO apt-get install -y -qq tmux tigervnc-standalone-server tigervnc-common openbox xterm curl dbus-x11 < /dev/null || \
+        fail "Could not install:$NEED_INSTALL — see the apt output above."
     else
-        echo "==> [2/4] Dependencies already installed."
+        echo "==> STEP: [2/4] Dependencies already installed."
     fi
 elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y -q tmux tigervnc-server xfce4-session < /dev/null || true
+    echo "==> STEP: [2/4] Installing dependencies via dnf..."
+    $SUDO dnf install -y -q tmux tigervnc-server xfce4-session < /dev/null || fail "dnf install failed — see the output above."
+else
+    fail "Unsupported OS: no apt-get (Ubuntu/Debian) or dnf (Fedora/RHEL) found."
 fi
 
-echo "==> [3/4] Setting up persistent tmux..."
+# Verify the install actually landed — do not trust apt's exit code alone.
+command -v tmux >/dev/null 2>&1 || fail "tmux is still missing after install."
+command -v vncserver >/dev/null 2>&1 || fail "TigerVNC (vncserver) is still missing after install."
+command -v vncpasswd >/dev/null 2>&1 || fail "vncpasswd is still missing after install."
+
+echo "==> STEP: [3/4] Setting up persistent tmux..."
 cat << 'EOF' > ~/.tmux.conf
 set -g mouse on
 set -g history-limit 20000
@@ -515,7 +572,7 @@ set -g status-style bg='#0b132b',fg='#64d2ff'
 set -g status-left '[Node Pailot] '
 EOF
 
-echo "==> [4/4] Allocating safe isolated VNC display..."
+echo "==> STEP: [4/4] Allocating safe isolated VNC display..."
 DISP=10
 while [ -e "/tmp/.X11-unix/X$DISP" ] || ss -tuln 2>/dev/null | grep -q ":$((5900 + DISP)) "; do
     DISP=$((DISP + 1))
@@ -525,7 +582,8 @@ echo "==> Allocated isolated display :$DISP on port $PORT"
 
 mkdir -p ~/.remotevps/vnc ~/.nodepailot/vnc
 chmod 700 ~/.remotevps/vnc ~/.nodepailot/vnc
-echo "$VNC_PASS" | vncpasswd -f > ~/.remotevps/vnc/passwd; cp ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
+echo "$VNC_PASS" | vncpasswd -f > ~/.remotevps/vnc/passwd || fail "Could not write the VNC password file."
+cp ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
 chmod 600 ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
 
 if [ ! -f ~/.vnc/passwd ]; then
@@ -536,22 +594,37 @@ fi
 
 if [ ! -f ~/.vnc/xstartup ]; then
     cat << 'EOF' > ~/.vnc/xstartup
-#!/bin/bash
+#!/bin/sh
 unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
 export XKL_XMODMAP_DISABLE=1
+[ -r $HOME/.Xresources ] && xrdb $HOME/.Xresources
+if [ -x /usr/bin/dbus-launch ]; then
+    eval $(dbus-launch --sh-syntax)
+    export DBUS_SESSION_BUS_ADDRESS
+fi
+# exec (FOREGROUND) is essential: with `startxfce4 &` the xstartup script
+# exits instantly, TigerVNC decides the session "cleanly exited too early"
+# and KILLS the just-started server — the #1 reason setup appeared to
+# succeed but no desktop ever stayed up on a fresh Ubuntu server.
 if [ -x /usr/bin/startxfce4 ]; then
-    startxfce4 &
+    exec startxfce4
 elif [ -x /usr/bin/openbox-session ]; then
-    openbox-session &
+    exec openbox-session
 else
-    xterm &
+    exec xterm
 fi
 EOF
     chmod +x ~/.vnc/xstartup
 fi
 
-vncserver :$DISP -localhost yes -rfbport $PORT -geometry 1280x720 -depth 24
+# TigerVNC on Ubuntu 22.04+ reads the password from ~/.vnc/passwd by
+# default; point it at the isolated passwd file explicitly so a fresh
+# server (where ~/.vnc/passwd may not exist) still starts non-interactively
+# instead of prompting for a password and hanging the setup.
+vncserver :$DISP -localhost yes -rfbport $PORT -geometry 1280x720 -depth 24 -PasswordFile ~/.remotevps/vnc/passwd < /dev/null || fail "vncserver failed to start display :$DISP — check ~/.vnc/*.log on the server."
+sleep 2
+ss -tln 2>/dev/null | grep -q ":$PORT " || fail "VNC server is not listening on port $PORT after start — check ~/.vnc/*.log on the server."
 echo "==> SETUP_FINISHED_SUCCESSFULLY:PORT=$PORT:DISP=$DISP"
 ''';
 

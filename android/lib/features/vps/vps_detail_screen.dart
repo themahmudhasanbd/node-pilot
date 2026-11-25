@@ -63,7 +63,12 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
       _statusMsg = 'Connecting to ${widget.profile.host}:${widget.profile.port}…';
     });
     try {
-      await ref.read(sshServiceProvider).fetchStats(widget.profile);
+      // Gate on AUTHENTICATION ONLY, not on a stats exec: the stats tab
+      // fetches its own data with error tolerance once we're in. Previously
+      // a slow/hanging stats command on an otherwise reachable server kept
+      // this screen stuck on "Connecting…" (or failed it outright) and the
+      // terminal — the whole point of the app — never opened.
+      await ref.read(sshServiceProvider).testConnection(widget.profile);
       if (!mounted) return;
       setState(() {
         _phase = ConnPhase.success;
@@ -2216,15 +2221,32 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
 
     try {
       final genPassword = 'vnc_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+      // Success is ONLY real when the provisioning script reaches its end
+      // and emits the SETUP_FINISHED_SUCCESSFULLY marker (it verifies the
+      // package install and that VNC is actually listening first). The
+      // stream ending by itself proves nothing — previously ANY outcome,
+      // including apt failing for a non-root user, was reported to the user
+      // as "Setup successfully completed".
+      var sawSuccessMarker = false;
+      String? setupFailure;
       await for (final line in ref.read(sshServiceProvider).runProvisioningScript(
             widget.profile,
             vncPassword: genPassword,
           )) {
         if (!mounted) return;
+        if (line.contains('SETUP_FINISHED_SUCCESSFULLY')) {
+          sawSuccessMarker = true;
+        }
+        if (line.contains('SETUP_FAILED:')) {
+          setupFailure = line.split('SETUP_FAILED:').last.trim();
+        }
         setState(() {
           _logs.add(line);
           if (line.startsWith('==> STEP:')) {
             _currentStep = line.replaceFirst('==> STEP:', '').trim();
+          } else if (line.startsWith('==> [')) {
+            // Older script format: "==> [2/4] Installing…"
+            _currentStep = line.replaceFirst('==>', '').trim();
           }
         });
         _scrollToBottom();
@@ -2232,8 +2254,14 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
 
       if (mounted) {
         setState(() {
-          _success = true;
-          _currentStep = 'Setup successfully completed';
+          if (sawSuccessMarker) {
+            _success = true;
+            _currentStep = 'Setup successfully completed';
+          } else {
+            _error = setupFailure ??
+                'Setup did not finish — the server never confirmed success. Check the log above, fix the cause, then retry.';
+            _currentStep = 'Setup failed';
+          }
         });
       }
     } catch (e) {
