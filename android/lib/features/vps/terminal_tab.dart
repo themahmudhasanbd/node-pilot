@@ -10,6 +10,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/server_profile.dart';
 import '../../data/providers.dart';
 import 'scroll_routing.dart';
+import 'scroll_cache.dart';
 import '../common/accessory_keyboard_bar.dart';
 
 /// Single tab state holding an independent SSH PTY terminal session
@@ -60,6 +61,12 @@ class TerminalTabItem {
   /// when the pane leaves the alternate buffer (a different app may
   /// consume wheels properly).
   bool altScrollPageKeys = false;
+
+  /// Client-side scrollback cache for fullscreen apps (v0.4.0): records
+  /// the screens the app paints and stitches them into a local
+  /// transcript, so scrolling never depends on the remote app reacting
+  /// to wheel events or page keys. See scroll_cache.dart.
+  final ScrollCache scrollCache = ScrollCache();
 
   void rebindUi() {
     focusNode = FocusNode();
@@ -275,6 +282,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         if (data.isNotEmpty && _tmuxCopyMode) {
           _leaveTmuxCopyMode(tabItem);
         }
+        // Typing always returns to the live screen — the cached
+        // scrollback view (v0.4.0) is read-only.
+        if (data.isNotEmpty && _cacheScrollOpen) {
+          _closeCacheScroll();
+        }
         if (_ctrlActive && data.length == 1) {
           _sendCtrlToTab(tabItem, data);
           if (mounted) setState(() => _ctrlActive = false);
@@ -416,6 +428,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
     // Stream UTF-8 decoding with multi-byte chunk preservation
     // so split Unicode/box-drawing/emojis/colored output never get mangled
+    tab.scrollCache.clear(); // fresh (re)connection — new recording
     tab.outSub = session.stdout
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -424,6 +437,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         try {
           tab.terminal.write(text);
         } catch (_) {}
+        _scheduleSnapshot(tab);
       },
       onError: (err) {
         _handleSessionDisconnect(tab, reason: err.toString());
@@ -617,6 +631,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       } catch (_) {}
     }
 
+    _cacheScrollOpen = false; // history view belongs to the previous tab
     setState(() => _activeTabIndex = index);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -797,6 +812,28 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null || tab.session == null) return;
 
+    // Client-side scrollback (v0.4.0): while the local history view is
+    // open, its ListView owns all drags natively — never signal the
+    // server.
+    if (_cacheScrollOpen) return;
+
+    // Fullscreen app with a recorded history: an upward drag of ~60px
+    // opens the LOCAL history view. Below the threshold nothing is sent
+    // anywhere, so the wheel / page-key paths below never fire first
+    // and then get pre-empted mid-gesture.
+    if (isAlt && tab.scrollCache.hasHistory) {
+      if (deltaY < 0) {
+        _cacheOpenAccumulator += deltaY;
+        if (_cacheOpenAccumulator <= -60) {
+          _cacheOpenAccumulator = 0;
+          setState(() => _cacheScrollOpen = true);
+        }
+      } else {
+        _cacheOpenAccumulator = 0;
+      }
+      return;
+    }
+
     // Leaving the fullscreen app clears the page-keys learning: whatever
     // runs next may consume wheel events properly.
     if (!isAlt && tab.altScrollPageKeys) tab.altScrollPageKeys = false;
@@ -869,6 +906,128 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     for (int i = 0; i < count; i++) {
       tab.session?.write(utf8.encode(seq));
     }
+  }
+
+  // ── Client-side fullscreen scrollback (v0.4.0) ──────────────────────
+  //
+  // While a fullscreen app runs, its painted screens are snapshotted
+  // into the tab's ScrollCache. A scroll drag then opens a LOCAL history
+  // view over the stitched transcript — no signal is sent to the server,
+  // so it behaves identically for OpenCode, vim, less and every future
+  // app, and it works on a dead network too.
+
+  bool _cacheScrollOpen = false;
+  double _cacheOpenAccumulator = 0.0;
+  Timer? _snapshotTimer;
+
+  /// Debounced snapshot of the active fullscreen app's screen into the
+  /// tab's cache. Runs off the stdout stream; cheap (one buffer read per
+  /// 200ms burst) and never blocks the terminal.
+  void _scheduleSnapshot(TerminalTabItem tab) {
+    if (_snapshotTimer?.isActive ?? false) return;
+    _snapshotTimer = Timer(const Duration(milliseconds: 200), () {
+      _snapshotTimer = null;
+      if (!mounted) return;
+      if (!tab.terminal.isUsingAltBuffer) {
+        // The fullscreen app exited — its recording belongs to a dead
+        // view; the next app starts with a clean cache.
+        if (tab.scrollCache.length > 0) tab.scrollCache.clear();
+        return;
+      }
+      try {
+        final buffer = tab.terminal.buffer;
+        final rows = buffer.lines.length;
+        final width = tab.terminal.viewWidth;
+        if (rows <= 0 || width <= 0) return;
+        final text = buffer.getText(
+          BufferRangeLine(
+            const CellOffset(0, 0),
+            CellOffset(width - 1, rows - 1),
+          ),
+        );
+        tab.scrollCache.ingest(
+          text.split('\n').map((l) => l.trimRight()).toList(),
+        );
+      } catch (_) {}
+    });
+  }
+
+  void _closeCacheScroll() {
+    if (!_cacheScrollOpen) return;
+    if (mounted) {
+      setState(() => _cacheScrollOpen = false);
+    } else {
+      _cacheScrollOpen = false;
+    }
+  }
+
+  /// The read-only local history view: the stitched transcript in a
+  /// reversed ListView (newest line at the bottom = the live edge), so
+  /// dragging UP walks back through history exactly like the wheel did,
+  /// and the "Live" pill returns to the real terminal.
+  Widget _buildCacheOverlay(TerminalTabItem tab) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final lines = tab.scrollCache.lines;
+    return Positioned.fill(
+      child: Container(
+        color: isDark ? const Color(0xFF090D16) : const Color(0xFFF8FAFC),
+        child: Stack(
+          children: [
+            ListView.builder(
+              reverse: true,
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+              itemCount: lines.length,
+              itemBuilder: (ctx, i) {
+                final line = lines[lines.length - 1 - i];
+                return Text(
+                  line.isEmpty ? ' ' : line,
+                  style: TextStyle(
+                    fontSize: _fontSize,
+                    fontFamily: 'JetBrainsMono',
+                    height: 1.25,
+                    color: isDark
+                        ? const Color(0xFFF1F5F9)
+                        : const Color(0xFF0F172A),
+                  ),
+                  softWrap: false,
+                );
+              },
+            ),
+            Positioned(
+              right: 12,
+              bottom: 12,
+              child: Material(
+                color: AppColors.primary,
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: _closeCacheScroll,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(LucideIcons.arrowDown,
+                            size: 16, color: Colors.white),
+                        SizedBox(width: 6),
+                        Text(
+                          'Live',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Forwards a wheel gesture to the remote application (vim, htop, tmux ...).
@@ -2650,7 +2809,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       keyboardType: TextInputType.text,
     );
 
-    return _TerminalScrollGestureWrapper(
+    final gestureArea = _TerminalScrollGestureWrapper(
       tab: tab,
       fontSize: _fontSize,
       selectModeActive: _selectModeActive,
@@ -2662,6 +2821,12 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
       onScrollToBottom: _scrollTmuxToBottom,
       showBottomPill: _tmuxCopyMode,
       child: terminalWidget,
+    );
+
+    // Client-side history view (v0.4.0) overlays the live terminal.
+    if (!_cacheScrollOpen) return gestureArea;
+    return Stack(
+      children: [gestureArea, _buildCacheOverlay(tab)],
     );
   }
 }
