@@ -31,13 +31,25 @@ void main() {
       );
     });
 
-    test('alt-buffer app WITHOUT mouse reporting → tmux history (not PgUp/PgDn)', () {
-      // A raw PgUp would land in the remote SHELL's readline history — never
-      // in the viewport.
+    test('alt-buffer app WITHOUT mouse reporting → page keys (not tmux history)', () {
+      // CORRECTED (v0.3.11): the old expectation (tmuxHistory) was the
+      // OpenCode "[0/0]" freeze. While a fullscreen app runs, keystrokes go
+      // to THAT app — the shell behind it is suspended, so PgUp cannot land
+      // in a shell readline. And tmux keeps ZERO history for
+      // alternate-screen panes (proven live on tmux 3.2a: copy-mode on an
+      // alt pane reports history_size=0, scroll_position=0), so tmux
+      // history scrolling can never work there. PageUp/PageDown keys are
+      // the only signal the app itself understands.
       expect(
         terminalScrollRoute(
             isAltBuffer: true, tmuxAvailable: true, wheelEncodable: false),
-        TerminalScrollRoute.tmuxHistory,
+        TerminalScrollRoute.pageKeys,
+      );
+      // Even without tmux, a fullscreen app scrolls by page keys.
+      expect(
+        terminalScrollRoute(
+            isAltBuffer: true, tmuxAvailable: false, wheelEncodable: false),
+        TerminalScrollRoute.pageKeys,
       );
     });
 

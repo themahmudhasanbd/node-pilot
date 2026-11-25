@@ -52,6 +52,15 @@ class TerminalTabItem {
   /// the local xterm buffer instead of the remote tmux history.
   bool tmuxAvailable = true;
 
+  /// Learned per tab: the fullscreen app in this tab does NOT consume
+  /// forwarded wheel events — tmux dropped them into its copy-mode, which
+  /// is a dead end on alternate-screen panes (history is always 0 there).
+  /// Set by the copy-mode sync probe when it detects that trap; while true,
+  /// scroll gestures send PageUp/PageDown keys straight to the app. Reset
+  /// when the pane leaves the alternate buffer (a different app may
+  /// consume wheels properly).
+  bool altScrollPageKeys = false;
+
   void rebindUi() {
     focusNode = FocusNode();
     scrollController = ScrollController();
@@ -788,6 +797,18 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null || tab.session == null) return;
 
+    // Leaving the fullscreen app clears the page-keys learning: whatever
+    // runs next may consume wheel events properly.
+    if (!isAlt && tab.altScrollPageKeys) tab.altScrollPageKeys = false;
+
+    // Learned dead end (see altScrollPageKeys): this fullscreen app ignores
+    // forwarded wheels and tmux copy-mode has no history for it — scroll it
+    // with PageUp/PageDown keys directly.
+    if (isAlt && tab.altScrollPageKeys) {
+      _sendPageKeys(deltaY, lineHeight);
+      return;
+    }
+
     switch (terminalScrollRoute(
       isAltBuffer: isAlt,
       tmuxAvailable: tab.tmuxAvailable,
@@ -796,11 +817,22 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     )) {
       case TerminalScrollRoute.wheelForward:
         final handled = _forwardWheelRemote(deltaY, lineHeight, localPos);
-        if (!handled && tab.tmuxAvailable) {
-          // Mouse mode flipped off between the check and the event (rare) —
-          // still make the scroll happen via tmux.
-          _scrollTmux(deltaY, lineHeight);
+        if (!handled) {
+          // Mouse mode flipped off between the check and the event (rare).
+          // In a fullscreen app the fallback is page keys (tmux copy-mode
+          // has zero history on the alternate screen); in a plain shell
+          // tmux still owns the real scrollback.
+          if (isAlt) {
+            _sendPageKeys(deltaY, lineHeight);
+          } else if (tab.tmuxAvailable) {
+            _scrollTmux(deltaY, lineHeight);
+          }
         }
+        return;
+      case TerminalScrollRoute.pageKeys:
+        // Fullscreen app without mouse reporting: it owns its scrollback,
+        // so ask IT to scroll with PageUp/PageDown.
+        _sendPageKeys(deltaY, lineHeight);
         return;
       case TerminalScrollRoute.tmuxHistory:
         // The shell runs inside tmux — tmux OWNS the real scrollback.
@@ -810,6 +842,32 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
         // No tmux on the server: xterm's native touch-drag scroll handles the
         // finite local history (this branch intentionally does nothing).
         return;
+    }
+  }
+
+  double _pageKeyAccumulator = 0.0;
+
+  /// Scrolls a fullscreen (alternate-buffer) app by sending it
+  /// PageUp/PageDown keys over the PTY — no SSH exec, no tmux copy-mode.
+  ///
+  /// Sign convention mirrors [_forwardWheelRemote] (the previous
+  /// alt-buffer path): dragging UP (negative deltaY) moves BACK into the
+  /// app's history → PageUp; dragging down → PageDown. Roughly one screen
+  /// of drag produces one page key, capped per gesture burst.
+  void _sendPageKeys(double deltaY, double lineHeight) {
+    final tab = _activeTab;
+    if (tab == null || tab.session == null) return;
+    _pageKeyAccumulator += deltaY;
+    final rows = tab.terminal.viewHeight > 5 ? tab.terminal.viewHeight : 24;
+    final pageSpan = lineHeight * rows * 0.9;
+    if (pageSpan <= 0) return;
+    final pages = (_pageKeyAccumulator / pageSpan).toInt();
+    if (pages == 0) return;
+    _pageKeyAccumulator -= pages * pageSpan;
+    final seq = pages < 0 ? '\x1b[5~' : '\x1b[6~';
+    final count = pages.abs() > 5 ? 5 : pages.abs();
+    for (int i = 0; i < count; i++) {
+      tab.session?.write(utf8.encode(seq));
     }
   }
 
@@ -875,9 +933,19 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   Timer? _copyModeSyncTimer;
 
-  /// Debounced `pane_in_mode` probe: keeps the app's copy-mode tracking in
+  /// Debounced pane-state probe: keeps the app's copy-mode tracking in
   /// sync with tmux (which auto-exits copy-mode at the bottom when entered
-  /// through the `-e` wheel binding).
+  /// through the `-e` wheel binding) — and detects the alternate-screen
+  /// copy-mode DEAD END.
+  ///
+  /// The trap (user video, 2026-11-25): inside a fullscreen app that does
+  /// not consume wheel events (OpenCode), a forwarded wheel makes tmux
+  /// enter copy-mode on a pane whose history_size is 0 — the screen shows
+  /// "[0/0]", nothing can scroll, and copy-mode swallows the keyboard.
+  /// When the probe sees pane_in_mode=1 + alternate_on=1 + history_size=0
+  /// it heals the tab on the spot: cancel copy-mode, remember that this
+  /// app needs PageUp/PageDown scrolling, and send one PageUp so the
+  /// user's scroll gesture still does what they meant.
   void _scheduleCopyModeSync() {
     _copyModeSyncTimer?.cancel();
     _copyModeSyncTimer = Timer(const Duration(milliseconds: 400), () {
@@ -889,12 +957,48 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           .read(sshServiceProvider)
           .exec(
             widget.profile,
-            'tmux display-message -p -t "$sess" "#{pane_in_mode}"',
+            'tmux display-message -p -t "$sess" '
+            '"#{pane_in_mode} #{alternate_on} #{history_size} #{scroll_position}"',
             timeout: const Duration(seconds: 5),
           )
           .then((res) {
-        final mode = int.tryParse(res.stdout.trim());
-        if (mode != null && mounted && _tmuxCopyMode != (mode == 1)) {
+        final parts = res.stdout
+            .trim()
+            .split(RegExp(r'\s+'))
+            .map(int.tryParse)
+            .toList();
+        if (parts.length < 4 || parts.any((p) => p == null)) return;
+        final inMode = parts[0] == 1;
+        final altOn = parts[1] == 1;
+        final historySize = parts[2] ?? 0;
+
+        if (inMode && altOn && historySize == 0 && !tab.altScrollPageKeys) {
+          // Alternate-screen copy-mode dead end — heal it.
+          tab.altScrollPageKeys = true;
+          ref
+              .read(sshServiceProvider)
+              .exec(
+                widget.profile,
+                'tmux send-keys -t "$sess" -X cancel 2>/dev/null',
+                timeout: const Duration(seconds: 5),
+              )
+              .then((_) {}, onError: (_) {});
+          if (mounted) {
+            setState(() {
+              _tmuxCopyMode = false;
+              _tmuxScrollPos = 0;
+            });
+          } else {
+            _tmuxCopyMode = false;
+            _tmuxScrollPos = 0;
+          }
+          // Honour the scroll the user just attempted.
+          tab.session?.write(utf8.encode('\x1b[5~'));
+          return;
+        }
+
+        final mode = inMode ? 1 : 0;
+        if (mounted && _tmuxCopyMode != (mode == 1)) {
           setState(() => _tmuxCopyMode = mode == 1);
           if (mode == 0) _tmuxScrollPos = 0;
         }
@@ -1929,6 +2033,13 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
+    // Fullscreen app (OpenCode/vim/less): IT owns the scrollback and tmux
+    // copy-mode is a zero-history dead end on its pane — send the app a
+    // real PageUp key instead.
+    if (tab.terminal.isUsingAltBuffer) {
+      tab.session?.write(utf8.encode('\x1b[5~'));
+      return;
+    }
     // tmux owns the real scrollback and ignores raw wheel events from a
     // plain SSH client, so scroll the remote tmux history directly.
     if (tab.tmuxAvailable) {
@@ -1962,6 +2073,11 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     final tab = _activeTab;
     if (tab == null) return;
     final hasLocal = tab.scrollController.hasClients && tab.scrollController.position.maxScrollExtent > 0;
+    // Fullscreen app: send IT a PageDown key (see _scrollPageUp).
+    if (tab.terminal.isUsingAltBuffer) {
+      tab.session?.write(utf8.encode('\x1b[6~'));
+      return;
+    }
     if (tab.tmuxAvailable) {
       _runTmuxScroll('down', 5);
       return;
