@@ -1,7 +1,7 @@
 name: node_pailot
 description: "Node Pailot — Manage your VPS servers from your pocket via SSH."
 publish_to: 'none'
-version: 0.5.0+34
+version: 0.6.0+35
 
 environment:
   sdk: ^3.13.4
@@ -20,8 +20,6 @@ dependencies:
   google_fonts: ^6.3.2
   xterm: ^4.0.0
   file_picker: ^13.3.2
-  flutter_rfb: ^0.6.2
-  dart_rfb: ^0.7.0
   fpdart: ^0.4.0
   local_auth: ^3.0.2
   crypto: ^3.0.8

@@ -25,11 +25,6 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
   bool _tmuxAutoAttach = true;
   bool _bellVibration = true;
 
-  // VNC Prefs
-  String _vncDefaultMode = 'touch';
-  String _vncDisplayFit = 'fit';
-  double _mouseSensitivity = 1.0;
-
   // Security Prefs
   bool _lockEnabled = false;
   bool _biometricEnabled = false;
@@ -53,18 +48,12 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
     final fontSizeStr = await _storage.read(key: 'terminal_font_size');
     final tmuxStr = await _storage.read(key: 'terminal_tmux_auto');
     final vibeStr = await _storage.read(key: 'terminal_bell_vibe');
-    final vncModeStr = await _storage.read(key: 'vnc_default_mode');
-    final vncFitStr = await _storage.read(key: 'vnc_display_fit');
-    final vncSensStr = await _storage.read(key: 'vnc_mouse_sensitivity');
 
     if (mounted) {
       setState(() {
         _terminalFontSize = double.tryParse(fontSizeStr ?? '') ?? 13.0;
         _tmuxAutoAttach = tmuxStr != 'false';
         _bellVibration = vibeStr != 'false';
-        _vncDefaultMode = vncModeStr ?? 'touch';
-        _vncDisplayFit = vncFitStr ?? 'fit';
-        _mouseSensitivity = double.tryParse(vncSensStr ?? '') ?? 1.0;
         _lockEnabled = lock;
         _biometricEnabled = bio;
         _hasPin = pin;
@@ -388,85 +377,6 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
           ),
           const SizedBox(height: 22),
 
-          // ── VNC Desktop Section ──
-          _buildSectionHeader('VNC Cloud Desktop Preferences', LucideIcons.monitor),
-          const SizedBox(height: 10),
-          _buildCard(
-            children: [
-              ListTile(
-                leading: const Icon(LucideIcons.mousePointer, color: AppColors.accent),
-                title: Text('Default Pointer Mode',
-                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimaryOf(context))),
-                subtitle: Text(_vncDefaultMode == 'touch'
-                    ? 'Direct Touch (Finger taps directly on desktop)'
-                    : 'Virtual Trackpad (Finger moves visible mouse cursor)',
-                    style: TextStyle(color: AppColors.textSecondaryOf(context), fontSize: 12)),
-                trailing: DropdownButton<String>(
-                  value: _vncDefaultMode,
-                  underline: const SizedBox(),
-                  dropdownColor: AppColors.cardOf(context),
-                  onChanged: (val) {
-                    if (val != null) {
-                      HapticFeedback.selectionClick();
-                      setState(() => _vncDefaultMode = val);
-                      _savePreference('vnc_default_mode', val);
-                    }
-                  },
-                  items: const [
-                    DropdownMenuItem(value: 'touch', child: Text('Direct Touch')),
-                    DropdownMenuItem(value: 'trackpad', child: Text('Virtual Mouse')),
-                  ],
-                ),
-              ),
-              Divider(height: 1, color: AppColors.borderOf(context)),
-              ListTile(
-                leading: const Icon(LucideIcons.sliders, color: AppColors.success),
-                title: Text('Mouse Sensitivity',
-                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimaryOf(context))),
-                subtitle: Slider(
-                  value: _mouseSensitivity,
-                  min: 0.5,
-                  max: 2.5,
-                  divisions: 8,
-                  label: '${_mouseSensitivity.toStringAsFixed(1)}x',
-                  onChanged: (val) {
-                    setState(() => _mouseSensitivity = val);
-                    _savePreference('vnc_mouse_sensitivity', val);
-                  },
-                ),
-                trailing: Text('${_mouseSensitivity.toStringAsFixed(1)}x',
-                    style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.textPrimaryOf(context))),
-              ),
-              Divider(height: 1, color: AppColors.borderOf(context)),
-              ListTile(
-                leading: const Icon(LucideIcons.scaling, color: AppColors.primary),
-                title: Text('Default Display Fit',
-                    style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimaryOf(context))),
-                subtitle: Text(_vncDisplayFit == 'fit'
-                    ? 'Fit Screen (Scale entire desktop inside phone)'
-                    : '1:1 Original Size (Scrollable canvas)',
-                    style: TextStyle(color: AppColors.textSecondaryOf(context), fontSize: 12)),
-                trailing: DropdownButton<String>(
-                  value: _vncDisplayFit,
-                  underline: const SizedBox(),
-                  dropdownColor: AppColors.cardOf(context),
-                  onChanged: (val) {
-                    if (val != null) {
-                      HapticFeedback.selectionClick();
-                      setState(() => _vncDisplayFit = val);
-                      _savePreference('vnc_display_fit', val);
-                    }
-                  },
-                  items: const [
-                    DropdownMenuItem(value: 'fit', child: Text('Fit Screen')),
-                    DropdownMenuItem(value: 'original', child: Text('1:1 Scale')),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-
           // ── SSH Terminal Preferences ──
           _buildSectionHeader('SSH Terminal Preferences', LucideIcons.terminal),
           const SizedBox(height: 10),
@@ -583,7 +493,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
               Padding(
                 padding: const EdgeInsets.all(14),
                 child: Text(
-                  'Clean, secure remote server management with persistent TMUX shells, direct touch & trackpad VNC desktop, and end-to-end encrypted tunnels.',
+                  'Clean, secure remote server management with persistent TMUX shells and end-to-end encrypted tunnels.',
                   style: TextStyle(fontSize: 12.5, color: AppColors.textSecondaryOf(context), height: 1.4),
                 ),
               ),

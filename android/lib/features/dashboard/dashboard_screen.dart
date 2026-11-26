@@ -412,26 +412,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _buildQuickActionButton(
-                  icon: LucideIcons.monitor,
-                  label: 'Desktop',
-                  color: AppColors.accent,
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => VpsDetailScreen(
-                          profile: server,
-                          initialIndex: 2,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildQuickActionButton(
                   icon: LucideIcons.folder,
                   label: 'Files',
                   color: AppColors.success,
@@ -442,7 +422,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       MaterialPageRoute(
                         builder: (_) => VpsDetailScreen(
                           profile: server,
-                          initialIndex: 3,
+                          initialIndex: 2,
                         ),
                       ),
                     );

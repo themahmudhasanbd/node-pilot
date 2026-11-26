@@ -851,8 +851,9 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
     if (tab.scrollCache.hasHistory) {
       if (deltaY < 0) {
         _cacheOpenAccumulator += deltaY;
-        if (_cacheOpenAccumulator <= -40) {
+        if (_cacheOpenAccumulator <= -28) {
           _cacheOpenAccumulator = 0;
+          _frozenHistory = List<String>.of(tab.scrollCache.lines);
           if (!isAlt) unawaited(_refreshHistoryCapture(tab));
           setState(() => _cacheScrollOpen = true);
         }
@@ -960,6 +961,14 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   double _cacheOpenAccumulator = 0.0;
   Timer? _snapshotTimer;
 
+  /// Transcript copy frozen when the local history view opens
+  /// (v0.6.0): the ScrollCache keeps syncing in the background,
+  /// but the open view renders this fixed list, so rows never
+  /// shift or re-measure under the finger mid-fling — that churn
+  /// (live stitching + capture refreshes swapping the list) was
+  /// the lag reported on v0.5.0.
+  List<String> _frozenHistory = const [];
+
   /// Debounced snapshot of the active fullscreen app's screen into the
   /// tab's cache. Runs off the stdout stream; cheap (one buffer read per
   /// 200ms burst) and never blocks the terminal.
@@ -1002,6 +1011,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
 
   void _closeCacheScroll() {
     if (!_cacheScrollOpen) return;
+    _frozenHistory = const [];
     if (mounted) {
       setState(() => _cacheScrollOpen = false);
     } else {
@@ -1015,7 +1025,7 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
   /// and the "Live" pill returns to the real terminal.
   Widget _buildCacheOverlay(TerminalTabItem tab) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final lines = tab.scrollCache.lines;
+    final lines = _frozenHistory;
     return Positioned.fill(
       child: Container(
         color: isDark ? const Color(0xFF090D16) : const Color(0xFFF8FAFC),
@@ -1023,6 +1033,10 @@ class _LiveTerminalState extends ConsumerState<LiveTerminal>
           children: [
             ListView.builder(
               reverse: true,
+              // Fixed row extent (fontSize x the 1.25 line height
+              // below): the scroll engine never measures text
+              // mid-fling, which keeps flick scrolling smooth.
+              itemExtent: _fontSize * 1.25,
               padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
               itemCount: lines.length,
               itemBuilder: (ctx, i) {

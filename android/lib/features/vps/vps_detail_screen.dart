@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,7 +8,6 @@ import '../../data/providers.dart';
 import '../../data/services/ssh_service.dart';
 import 'terminal_tab.dart';
 import 'file_manager_tab.dart';
-import 'vnc_desktop_tab.dart';
 
 enum ConnPhase { connecting, success, failed }
 
@@ -32,12 +30,13 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
   @override
   void initState() {
     super.initState();
-    // The VNC Desktop tab needs a local listening socket for the SSH tunnel —
-    // impossible in the browser, so the web build ships 3 tabs instead of 4.
+    // Three tabs on every platform: Stats / Terminal / Files.
+    // (The VNC Desktop tab was removed in v0.6.0 at the owner's
+    // request.)
     _tabController = TabController(
-      length: kIsWeb ? 3 : 4,
+      length: 3,
       vsync: this,
-      initialIndex: widget.initialIndex.clamp(0, kIsWeb ? 2 : 3),
+      initialIndex: widget.initialIndex.clamp(0, 2),
     );
     _doConnect();
   }
@@ -51,7 +50,7 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
         profile: widget.profile,
         onComplete: () {
           Navigator.pop(ctx);
-          if (!kIsWeb) _tabController.animateTo(2); // Switch to Desktop tab
+          _tabController.animateTo(1); // Switch to Terminal tab
         },
       ),
     );
@@ -248,8 +247,6 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
               tabs: [
                 const Tab(icon: Icon(LucideIcons.gauge, size: 15), text: 'Stats'),
                 const Tab(icon: Icon(LucideIcons.terminal, size: 15), text: 'Terminal'),
-                if (!kIsWeb)
-                  const Tab(icon: Icon(LucideIcons.monitor, size: 15), text: 'Desktop'),
                 const Tab(icon: Icon(LucideIcons.folder, size: 15), text: 'Files'),
               ],
             ),
@@ -258,12 +255,10 @@ class _VpsDetailScreenState extends ConsumerState<VpsDetailScreen>
         Expanded(
           child: TabBarView(
             controller: _tabController,
-            physics: const NeverScrollableScrollPhysics(), // Don't fight with VNC / terminal swipes
+            physics: const NeverScrollableScrollPhysics(), // Don't fight with terminal swipes
             children: [
               _ServerStatsTab(profile: widget.profile, onOpenWizard: _showSetupWizard),
               LiveTerminal(profile: widget.profile),
-              if (!kIsWeb)
-                VncDesktopTab(profile: widget.profile, onOpenSetupWizard: _showSetupWizard),
               FileManagerTab(profile: widget.profile),
             ],
           ),
@@ -1903,7 +1898,7 @@ class _ServerStatsTabState extends ConsumerState<_ServerStatsTab> {
               ),
               const SizedBox(width: 10),
               Text(
-                fullySetup ? 'Workspace Fully Active' : 'Setup Cloud Desktop & TMUX',
+                fullySetup ? 'Workspace Fully Active' : 'Setup TMUX Workspace',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 15,
@@ -2374,8 +2369,8 @@ class _ProvisioningSheetState extends ConsumerState<_ProvisioningSheet> {
               if (_success) ...[
                 FilledButton.icon(
                   onPressed: widget.onComplete,
-                  icon: const Icon(LucideIcons.monitor, size: 18),
-                  label: const Text('Launch Cloud Desktop Now'),
+                  icon: const Icon(LucideIcons.terminal, size: 18),
+                  label: const Text('Open Terminal Now'),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppColors.success,
                     minimumSize: const Size(double.infinity, 48),

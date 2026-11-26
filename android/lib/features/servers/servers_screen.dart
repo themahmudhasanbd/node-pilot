@@ -231,7 +231,7 @@ class _EmptyState extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Add your Linux VPS to connect with persistent tmux terminals, cloud desktop, and SFTP file management.',
+              'Add your Linux VPS to connect with persistent tmux terminals and SFTP file management.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: AppColors.textSecondaryOf(context),
@@ -352,19 +352,6 @@ class _ServerCardState extends State<_ServerCard> {
                 },
               ),
               ListTile(
-                leading: const Icon(LucideIcons.monitor, size: 20, color: AppColors.accent),
-                title: const Text('Open Cloud Desktop (VNC)'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => VpsDetailScreen(profile: widget.profile, initialIndex: 2),
-                    ),
-                  );
-                },
-              ),
-              ListTile(
                 leading: const Icon(LucideIcons.folder, size: 20, color: AppColors.success),
                 title: const Text('Browse Files (SFTP)'),
                 onTap: () {
@@ -372,7 +359,7 @@ class _ServerCardState extends State<_ServerCard> {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => VpsDetailScreen(profile: widget.profile, initialIndex: 3),
+                      builder: (_) => VpsDetailScreen(profile: widget.profile, initialIndex: 2),
                     ),
                   );
                 },
