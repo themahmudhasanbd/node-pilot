@@ -118,7 +118,7 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
 
     final sec = ref.read(securityServiceProvider);
     final success = await sec.authenticateWithBiometrics(
-      reason: 'Scan fingerprint or Face to unlock Node Pailot',
+      reason: 'Scan fingerprint or Face to unlock Node Pilot',
     );
 
     if (mounted) {
@@ -212,7 +212,7 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  'Node Pailot Protected',
+                  'Node Pilot Protected',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,

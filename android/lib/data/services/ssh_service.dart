@@ -200,7 +200,7 @@ class SshConnectionManager {
                 'server key of type "$type" (fingerprint $fpStr) differs from '
                 'the one pinned on a previous connection. This can indicate a '
                 'man-in-the-middle attack. If you know the server was '
-                'rekeyed, remove and re-add the server in Node Pailot.';
+                'rekeyed, remove and re-add the server in Node Pilot.';
             return false;
           }
         }
@@ -569,7 +569,7 @@ set -g history-limit 20000
 set -s escape-time 10
 set -g default-terminal "screen-256color"
 set -g status-style bg='#0b132b',fg='#64d2ff'
-set -g status-left '[Node Pailot] '
+set -g status-left '[Node Pilot] '
 EOF
 
 echo "==> STEP: [4/4] Allocating safe isolated VNC display..."
@@ -580,11 +580,11 @@ done
 PORT=$((5900 + DISP))
 echo "==> Allocated isolated display :$DISP on port $PORT"
 
-mkdir -p ~/.remotevps/vnc ~/.nodepailot/vnc
-chmod 700 ~/.remotevps/vnc ~/.nodepailot/vnc
+mkdir -p ~/.remotevps/vnc ~/.nodepilot/vnc
+chmod 700 ~/.remotevps/vnc ~/.nodepilot/vnc
 echo "$VNC_PASS" | vncpasswd -f > ~/.remotevps/vnc/passwd || fail "Could not write the VNC password file."
-cp ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
-chmod 600 ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
+cp ~/.remotevps/vnc/passwd ~/.nodepilot/vnc/passwd 2>/dev/null
+chmod 600 ~/.remotevps/vnc/passwd ~/.nodepilot/vnc/passwd 2>/dev/null
 
 if [ ! -f ~/.vnc/passwd ]; then
     mkdir -p ~/.vnc

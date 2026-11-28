@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:node_pailot/features/vps/scroll_cache.dart';
+import 'package:node_pilot/features/vps/scroll_cache.dart';
 
 /// Unit tests for the client-side fullscreen scrollback cache (v0.4.0).
 /// Screens are simulated as small row lists; a chat TUI is modelled as a

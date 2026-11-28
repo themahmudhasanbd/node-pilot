@@ -1,6 +1,6 @@
 // ignore_for_file: avoid_print
 import 'package:flutter_test/flutter_test.dart';
-import 'package:node_pailot/data/services/ssh_service.dart';
+import 'package:node_pilot/data/services/ssh_service.dart';
 
 /// Regression test for the PM2 process list.
 ///

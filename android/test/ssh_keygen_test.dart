@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:node_pailot/data/services/ssh_keygen_service.dart';
+import 'package:node_pilot/data/services/ssh_keygen_service.dart';
 
 /// The dashboard "SSH Keypair Generator" used to fabricate a fake public key
 /// from a timestamp — it NEVER worked when added to authorized_keys.
@@ -17,7 +17,7 @@ import 'package:node_pailot/data/services/ssh_keygen_service.dart';
 void main() {
   test('generated ED25519 keypair is a valid OpenSSH pair (ssh-keygen verified)',
       () {
-    final kp = SshKeygenService.generateEd25519(comment: 'node-pailot-test');
+    final kp = SshKeygenService.generateEd25519(comment: 'node-pilot-test');
 
     // Public line structure: ssh-ed25519 <b64> <comment>
     expect(kp.publicKey.startsWith('ssh-ed25519 '), isTrue,

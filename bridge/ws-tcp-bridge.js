@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Node Pailot — WebSocket ⇄ TCP bridge for the web build.
+ * Node Pilot — WebSocket ⇄ TCP bridge for the web build.
  *
  * Browsers cannot open raw TCP sockets, so the web app tunnels raw SSH (and
  * VNC) bytes over a WebSocket to this bridge, which relays them to a real
@@ -68,7 +68,7 @@ const allowedPortSet = new Set(ALLOWED_PORTS);
 const server = http.createServer((req, res) => {
   // Plain HTTP is only a health endpoint; the real transport is WS.
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ ok: true, service: 'nodepailot-ws-tcp-bridge' }));
+  res.end(JSON.stringify({ ok: true, service: 'nodepilot-ws-tcp-bridge' }));
 });
 
 const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
@@ -144,6 +144,6 @@ wss.on('connection', (ws, req) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`nodepailot-ws-tcp-bridge listening on 127.0.0.1:${PORT}`);
+  console.log(`nodepilot-ws-tcp-bridge listening on 127.0.0.1:${PORT}`);
   console.log(`allowed ports: ${[...allowedPortSet].join(', ')}`);
 });

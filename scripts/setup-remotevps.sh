@@ -1,11 +1,11 @@
 #!/bin/bash
 # ==============================================================================
-# Node Pailot (formerly RemoteVPS) Safe Server Provisioning Script
+# Node Pilot (formerly RemoteVPS) Safe Server Provisioning Script
 # (Non-Destructive) — standalone twin of the in-app Ubuntu setup in
 # android/lib/data/services/ssh_service.dart (keep the two in sync).
 # - Does NOT kill or touch any existing VNC servers on the host
 # - Sets up persistent tmux terminal
-# - Allocates an ISOLATED display & port for Node Pailot VNC (localhost only)
+# - Allocates an ISOLATED display & port for Node Pilot VNC (localhost only)
 # - Needs root or passwordless sudo; fails LOUDLY (SETUP_FAILED) instead of
 #   printing success for a half-configured server.
 #
@@ -72,13 +72,13 @@ command -v vncpasswd >/dev/null 2>&1 || fail "vncpasswd is still missing after i
 
 echo "==> STEP: [3/4] Configuring persistent tmux..."
 cat << 'EOF' > ~/.tmux.conf
-# Node Pailot tmux configuration
+# Node Pilot tmux configuration
 set -g mouse on
 set -g history-limit 20000
 set -s escape-time 10
 set -g default-terminal "screen-256color"
 set -g status-style bg='#0b132b',fg='#64d2ff'
-set -g status-left '[Node Pailot] '
+set -g status-left '[Node Pilot] '
 set -g status-right ' %H:%M | %d-%b '
 EOF
 
@@ -93,11 +93,11 @@ PORT=$((5900 + DISP))
 echo "==> Target isolated display: :$DISP (Port: $PORT)"
 
 # Create isolated directory (legacy ~/.remotevps kept for existing installs)
-mkdir -p ~/.remotevps/vnc ~/.nodepailot/vnc
-chmod 700 ~/.remotevps/vnc ~/.nodepailot/vnc
+mkdir -p ~/.remotevps/vnc ~/.nodepilot/vnc
+chmod 700 ~/.remotevps/vnc ~/.nodepilot/vnc
 echo "$VNC_PASS" | vncpasswd -f > ~/.remotevps/vnc/passwd || fail "Could not write the VNC password file."
-cp ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
-chmod 600 ~/.remotevps/vnc/passwd ~/.nodepailot/vnc/passwd 2>/dev/null
+cp ~/.remotevps/vnc/passwd ~/.nodepilot/vnc/passwd 2>/dev/null
+chmod 600 ~/.remotevps/vnc/passwd ~/.nodepilot/vnc/passwd 2>/dev/null
 
 # If ~/.vnc doesn't have passwd, also link/create it safely without overwriting
 if [ ! -f ~/.vnc/passwd ]; then

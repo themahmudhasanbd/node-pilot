@@ -1,8 +1,8 @@
 {
-  "name": "nodepailot-ws-tcp-bridge",
+  "name": "nodepilot-ws-tcp-bridge",
   "version": "1.0.0",
   "private": true,
-  "description": "WebSocket-to-TCP bridge for Node Pailot web SSH (token-protected, port-restricted)",
+  "description": "WebSocket-to-TCP bridge for Node Pilot web SSH (token-protected, port-restricted)",
   "main": "ws-tcp-bridge.js",
   "scripts": {
     "start": "node ws-tcp-bridge.js"

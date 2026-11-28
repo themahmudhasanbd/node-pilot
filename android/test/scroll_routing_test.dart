@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xterm/xterm.dart';
 
-import 'package:node_pailot/features/vps/scroll_routing.dart';
+import 'package:node_pilot/features/vps/scroll_routing.dart';
 
 /// REGRESSION: the terminal could not be scrolled at all on touch devices.
 ///

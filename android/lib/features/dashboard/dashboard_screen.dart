@@ -713,7 +713,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Private Key (import into Node Pailot)',
+                      Text('Private Key (import into Node Pilot)',
                           style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.bold,
@@ -770,7 +770,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   const SizedBox(height: 4),
                   Text(
                     'Add the public key to ~/.ssh/authorized_keys, then add a '
-                    'server in Node Pailot with Private Key auth.',
+                    'server in Node Pilot with Private Key auth.',
                     style: TextStyle(
                         fontSize: 10.5,
                         color: AppColors.textMutedOf(context)),

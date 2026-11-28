@@ -461,7 +461,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
           const SizedBox(height: 22),
 
           // ── About ──
-          _buildSectionHeader('About Node Pailot', LucideIcons.info),
+          _buildSectionHeader('About Node Pilot', LucideIcons.info),
           const SizedBox(height: 10),
           _buildCard(
             children: [
@@ -471,7 +471,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                   backgroundColor: AppColors.primary.withValues(alpha: 0.15),
                   child: const Icon(LucideIcons.server, size: 16, color: AppColors.primary),
                 ),
-                title: Text('Node Pailot Pro',
+                title: Text('Node Pilot Pro',
                     style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.textPrimaryOf(context))),
                 subtitle: Text('v0.2.0 • Professional Sysadmin Toolkit',
                     style: TextStyle(color: AppColors.textSecondaryOf(context), fontSize: 12)),

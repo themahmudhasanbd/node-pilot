@@ -1,4 +1,4 @@
-package pro.nodepailot.app
+package pro.nodepilot.app
 
 import io.flutter.embedding.android.FlutterFragmentActivity
 

@@ -1,6 +1,6 @@
 {
-    "name": "node_pailot",
-    "short_name": "node_pailot",
+    "name": "node_pilot",
+    "short_name": "node_pilot",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

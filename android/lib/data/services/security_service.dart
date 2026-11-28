@@ -53,7 +53,7 @@ class SecurityService {
   /// iterated digest instead. Format: `v2:<iters>:<saltB64>:<hashB64>`.
   Future<String> _hashPin(String pin, {int iterations = _pinIterations, String? saltB64}) async {
     final salt = saltB64 != null ? base64Decode(saltB64) : _randomSalt();
-    var digest = sha256.convert(utf8.encode('nodepailot-pin|${base64Encode(salt)}|$pin'));
+    var digest = sha256.convert(utf8.encode('nodepilot-pin|${base64Encode(salt)}|$pin'));
     for (var i = 1; i < iterations; i++) {
       digest = sha256.convert([...digest.bytes, ...utf8.encode(pin)]);
     }
@@ -114,7 +114,7 @@ class SecurityService {
   }
 
   Future<bool> authenticateWithBiometrics({
-    String reason = 'Authenticate to access Node Pailot',
+    String reason = 'Authenticate to access Node Pilot',
   }) async {
     try {
       final canCheck = await canCheckBiometrics();

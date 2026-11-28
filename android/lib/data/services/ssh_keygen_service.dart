@@ -10,7 +10,7 @@ class GeneratedKeyPair {
   final String publicKey;
 
   /// Unencrypted OpenSSH private key (openssh-key-v1 container).
-  /// Import this into Node Pailot as the server's private key.
+  /// Import this into Node Pilot as the server's private key.
   final String privateKeyPem;
 
   const GeneratedKeyPair({required this.publicKey, required this.privateKeyPem});
@@ -29,7 +29,7 @@ class GeneratedKeyPair {
 class SshKeygenService {
   SshKeygenService._();
 
-  static GeneratedKeyPair generateEd25519({String comment = 'node-pailot@device'}) {
+  static GeneratedKeyPair generateEd25519({String comment = 'node-pilot@device'}) {
     final key = SigningKey.generate();
 
     final seed = Uint8List.fromList(key.seed);
@@ -47,7 +47,7 @@ class SshKeygenService {
   static GeneratedKeyPair fromMaterial({
     required Uint8List seed,
     required Uint8List pub,
-    String comment = 'node-pailot@device',
+    String comment = 'node-pilot@device',
   }) {
     final pubBlob = _concat(_s('ssh-ed25519'), _string(pub));
     final privBlob = _buildPrivateBlob(seed, pub, comment);
