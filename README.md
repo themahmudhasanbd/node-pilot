@@ -1,9 +1,15 @@
 # Node Pilot
 **Your servers. In your pocket.**
 
-A beautiful, modern Android app to manage your VPS servers via SSH and VNC Cloud Desktop — built with Flutter.
+A beautiful, modern Android app to manage your VPS servers via SSH — built with Flutter.
 
-![Flutter](https://img.shields.io/badge/Flutter-3.x-blue) ![Kotlin](https://img.shields.io/badge/Android-📱-green) ![License](https://img.shields.io/badge/License-MIT-yellow)
+[![GitHub stars](https://img.shields.io/github/stars/themahmudhasanbd/node-pilot?style=social)](https://github.com/themahmudhasanbd/node-pilot) ![Flutter](https://img.shields.io/badge/Flutter-3.x-blue) ![Android](https://img.shields.io/badge/Android-8%2B-green) ![License](https://img.shields.io/badge/License-MIT-yellow)
+
+**⭐ If you like it, please [star this repo](https://github.com/themahmudhasanbd/node-pilot) — it helps more server owners find it.**
+
+📲 **Download the beta:** [NodePilot-v0.6.0-beta.apk](https://nodepilot.mahmudhasan.pro/download/app.apk) (64.7 MB, Android 8+) — or read the [docs](https://nodepilot.mahmudhasan.pro/#docs) and see the [website](https://nodepilot.mahmudhasan.pro).
+
+> **Beta note (v0.6.0):** the beta ships Fleet, Terminal, Live stats, Files (SFTP), 1-click provisioning, and the encrypted vault. Cloud Desktop (VNC) was removed from the app screen in v0.6.0 at the owner's request — the backend code stays in the repo and the screen returns in a later release.
 
 ## ✨ Features
 - **Biometric & PIN App Lock (Hardened)** — Hardware-backed Fingerprint / Face Unlock / 4-digit PIN protection via `local_auth` and Android Keystore to safeguard sensitive server credentials. Powered by `Theme.AppCompat` and `FlutterFragmentActivity` for 100% Android compatibility.
@@ -33,7 +39,7 @@ A beautiful, modern Android app to manage your VPS servers via SSH and VNC Cloud
 - VNC server is completely inaccessible from the outside internet (`127.0.0.1` loopback only).
 - No telemetry, no cloud relay, no tracking — everything stays on the device.
 
-## 🛠 Tech Stack
+## 🛠️ Tech Stack
 | Layer | Choice |
 |---|---|
 | UI | Flutter + Material 3 |
@@ -55,19 +61,23 @@ flutter build apk --release
 # APK at build/app/outputs/flutter-apk/app-release.apk
 ```
 
-## 🗺 Roadmap
+## 🗺️ Roadmap
 - [x] Server manager
 - [x] SSH terminal (Termux style with auto-attach)
 - [x] Secure credential vault
 - [x] Stats dashboard (CPU / RAM / disk / load)
+- [x] SFTP file browser
 - [x] 1-Click Server Provisioning Script (`setup-remotevps.sh`)
 - [x] Secure VNC Cloud Desktop (bVNC / RVNC style)
 - [x] Local Port Forwarding & SSH Tunneling
+- [ ] Cloud Desktop (VNC) screen — returning in a later release (removed from the v0.6.0 app screen)
 - [ ] Process manager (list / kill)
 - [ ] Systemd service manager
-- [ ] SFTP file browser
 - [ ] Multi-window / tablet layout
 - [ ] iOS build
+
+## 🤝 Contributing
+Issues and pull requests are welcome. Please star the repo if it helps you — and open an issue before a big change so we can agree on the direction first.
 
 ## 📄 License
 MIT — see [LICENSE](LICENSE).
